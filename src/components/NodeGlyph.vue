@@ -4,7 +4,10 @@ import type { NodeType } from '../types'
 
 const props = defineProps<{ type: NodeType }>()
 
-type GateType = Exclude<NodeType, 'switch' | 'clock' | 'lamp' | 'display' | 'dff' | 'text'>
+type GateType = Exclude<
+  NodeType,
+  'switch' | 'clock' | 'lamp' | 'display' | 'dff' | 'text' | 'adder' | 'split' | 'merge' | 'const'
+>
 
 const GLYPHS: Record<GateType, string[]> = {
   and: ['M4 3H11A7 7 0 0 1 11 17H4Z', 'M1 7H4M1 13H4M18 10H23'],
@@ -44,6 +47,10 @@ function pathsFor(type: NodeType): string[] {
   ) {
     return []
   }
+  if (type === 'adder') return ['M6 4H22V16H6Z', 'M14 6.5V13.5M10.8 10H17.2', 'M2 7H6M2 13H6']
+  if (type === 'split') return ['M5 3H17V17H5Z', 'M2 10H5', 'M17 6H22M17 10H22M17 14H22']
+  if (type === 'merge') return ['M5 3H17V17H5Z', 'M17 10H22', 'M2 6H5M2 10H5M2 14H5']
+  if (type === 'const') return ['M6 5H20V15H6Z', 'M9.5 7.5L8 12.5M12.5 7.5L11 12.5M14 8.5H8M15 11H9', 'M20 10H23']
   return GLYPHS[type]
 }
 

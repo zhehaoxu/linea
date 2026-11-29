@@ -1,5 +1,18 @@
-import type { CircuitFold, CircuitGroup, CircuitNode, NodeType, Wire } from '../types'
-import { NODE_SPECS } from './specs'
+import type { CircuitFold, CircuitGroup, CircuitNode, MergeInput, NodeSlice, NodeType, Wire } from '../types'
+import {
+  DEFAULT_WIDTH,
+  MAX_WIDTH,
+  NODE_SPECS,
+  clampWidth,
+  computeMergeLayout,
+  defaultMergeInputs,
+  isParametric,
+  maskOf,
+  nodeSpec,
+  normalizeRadix,
+  portsMatch,
+} from './specs'
+import { MAX_PORTS, ascendingSlices, defaultSlices, findSliceError, normalizeSliceText, parseSliceText } from './slices'
 
 export interface CircuitData {
   nodes: CircuitNode[]
@@ -9,9 +22,90 @@ export interface CircuitData {
 }
 
 export const STORAGE_KEY = 'linea.circuit.v1'
+export const SCHEMA_VERSION = 2
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
+}
+
+function parseNodeSlices(
+  raw: unknown,
+  type: NodeType,
+  width: number,
+  limit = width,
+  legacyOrder = false,
+): NodeSlice[] {
+  if (raw === undefined) {
+    if (!legacyOrder) return defaultSlices(type, width)
+    const slices = ascendingSlices(type, width)
+    return type === 'split' ? slices.reverse() : slices
+  }
+  if (!Array.isArray(raw) || !raw.length) throw new Error('invalid slices')
+  const slices: NodeSlice[] = raw.map(entry => {
+    if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id.trim()) {
+      throw new Error('invalid slices')
+    }
+    const text = normalizeSliceText(entry.text, limit)
+    if (text === null) throw new Error('invalid slices')
+    return { id: entry.id, text }
+  })
+  // v1 的端口是低位在上，加载时整列翻转为高位在上
+  if (legacyOrder && type === 'split') slices.reverse()
+  if (findSliceError(slices, type, limit)) throw new Error('invalid slices')
+  return slices
+}
+
+function parseMergeInputs(raw: unknown, legacySlices: unknown): MergeInput[] {
+  if (Array.isArray(raw) && raw.length) {
+    const inputs: MergeInput[] = []
+    const ids = new Set<string>()
+    for (const entry of raw) {
+      if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id.trim() || ids.has(entry.id)) {
+        throw new Error('invalid inputs')
+      }
+      const width = entry.width
+      if (
+        typeof width !== 'number' ||
+        !Number.isInteger(width) ||
+        width < 1 ||
+        width > MAX_WIDTH
+      ) {
+        throw new Error('invalid inputs')
+      }
+      let start: number | undefined
+      if (entry.start !== undefined) {
+        if (
+          typeof entry.start !== 'number' ||
+          !Number.isInteger(entry.start) ||
+          entry.start < 0 ||
+          entry.start >= MAX_WIDTH
+        ) {
+          throw new Error('invalid inputs')
+        }
+        start = entry.start
+      }
+      ids.add(entry.id)
+      if (inputs.length >= MAX_PORTS) throw new Error('invalid inputs')
+      inputs.push({ id: entry.id, width, ...(start === undefined ? {} : { start }) })
+    }
+    if (!computeMergeLayout(inputs)) throw new Error('invalid inputs')
+    return inputs
+  }
+  if (Array.isArray(legacySlices) && legacySlices.length) {
+    const slices = parseNodeSlices(legacySlices, 'merge', MAX_WIDTH, MAX_WIDTH)
+    const inputs: MergeInput[] = slices.map(slice => {
+      const parsed = parseSliceText(slice.text, MAX_WIDTH)
+      if (!parsed.ok) throw new Error('invalid inputs')
+      const bits = parsed.bits
+      const contiguous = bits.every((bit, index) => bit === bits[0] + index)
+      // start 只能表达连续区间；非连续切片无法安全保留原位映射，拒绝迁移。
+      if (!contiguous) throw new Error('invalid inputs')
+      return { id: slice.id, width: bits.length, start: bits[0] }
+    })
+    if (!computeMergeLayout(inputs)) throw new Error('invalid inputs')
+    return inputs
+  }
+  return defaultMergeInputs()
 }
 
 function readEnd(value: unknown): { nodeId: string; port: string } {
@@ -30,7 +124,7 @@ export function serializeCircuit(
   return JSON.stringify(
     {
       type: 'linea-circuit',
-      version: 1,
+      version: SCHEMA_VERSION,
       nodes,
       wires,
       groups,
@@ -41,7 +135,7 @@ export function serializeCircuit(
   )
 }
 
-function parseNodes(rawNodes: unknown): CircuitNode[] {
+function parseNodes(rawNodes: unknown, legacyOrder: boolean): CircuitNode[] {
   const nodes: CircuitNode[] = []
   const nodeIds = new Set<string>()
   for (const item of rawNodes as unknown[]) {
@@ -78,6 +172,44 @@ function parseNodes(rawNodes: unknown): CircuitNode[] {
     if (nodeType === 'text') {
       node.text = typeof item.text === 'string' ? item.text : ''
     }
+    if (nodeType === 'display') {
+      const rawMode = isRecord(item.params) ? item.params.inputMode : undefined
+      if (rawMode === 'bits' || rawMode === 'bus') node.params = { inputMode: rawMode }
+    }
+    if (isParametric(nodeType)) {
+      const width = clampWidth(item.params && isRecord(item.params) ? item.params.width : DEFAULT_WIDTH)
+      node.params = { width }
+      if (nodeType === 'const') {
+        let value = 0n
+        const rawValue = isRecord(item.params) ? item.params.value : undefined
+        try {
+          if (typeof rawValue === 'string') value = BigInt(rawValue.trim() || '0')
+        } catch {
+          value = 0n
+        }
+        node.params.value = (value < 0n ? 0n : value & maskOf(width)).toString()
+        const radix = normalizeRadix(isRecord(item.params) ? item.params.radix : undefined)
+        if (radix !== 'dec') node.params.radix = radix
+      }
+      if (nodeType === 'split') {
+        node.params.slices = parseNodeSlices(
+          isRecord(item.params) ? item.params.slices : undefined,
+          nodeType,
+          width,
+          width,
+          legacyOrder,
+        )
+      }
+      if (nodeType === 'merge') {
+        const inputs = parseMergeInputs(
+          isRecord(item.params) ? item.params.inputs : undefined,
+          isRecord(item.params) ? item.params.slices : undefined,
+        )
+        const layout = computeMergeLayout(inputs)
+        if (!layout) throw new Error('invalid inputs')
+        node.params = { width: layout.width, inputs }
+      }
+    }
     nodes.push(node)
     nodeIds.add(node.id)
   }
@@ -99,11 +231,14 @@ function parseWires(rawWires: unknown, nodes: CircuitNode[]): Wire[] {
     const fromNode = nodeById.get(from.nodeId)
     const toNode = nodeById.get(to.nodeId)
     if (!fromNode || !toNode || fromNode.id === toNode.id) throw new Error('invalid wire node')
-    if (!NODE_SPECS[fromNode.type].outs.some(port => port.id === from.port)) {
+    if (!nodeSpec(fromNode).outs.some(port => port.id === from.port)) {
       throw new Error('invalid output port')
     }
-    if (!NODE_SPECS[toNode.type].ins.some(port => port.id === to.port)) {
+    if (!nodeSpec(toNode).ins.some(port => port.id === to.port)) {
       throw new Error('invalid input port')
+    }
+    if (!portsMatch(fromNode, from.port, toNode, to.port)) {
+      throw new Error('wire width mismatch')
     }
     const inputKey = `${to.nodeId}:${to.port}`
     if (occupiedInputs.has(inputKey)) throw new Error('duplicate input connection')
@@ -227,8 +362,10 @@ export function parseCircuit(text: string): CircuitData {
   if (raw.type !== undefined && raw.type !== 'linea-circuit') {
     throw new Error('unknown file type')
   }
+  const legacyOrder =
+    typeof raw.version !== 'number' || !Number.isFinite(raw.version) || raw.version < SCHEMA_VERSION
 
-  const nodes = parseNodes(raw.nodes)
+  const nodes = parseNodes(raw.nodes, legacyOrder)
   const wires = parseWires(raw.wires, nodes)
   const { groups, legacyFolds } = parseGroups(raw.groups, nodes)
   const folds = parseFolds(raw.folds, nodes, legacyFolds)

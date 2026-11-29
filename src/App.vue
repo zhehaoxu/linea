@@ -93,16 +93,25 @@ async function handleImportFile(ev: Event) {
 }
 
 function onShortcut(ev: KeyboardEvent) {
+  if (ev.isComposing || ev.keyCode === 229) return
   if (!(ev.metaKey || ev.ctrlKey) || ev.altKey) return
   const key = ev.key.toLowerCase()
   if (key === 'z') {
     ev.preventDefault()
     if (ev.shiftKey) redo()
     else undo()
-  } else if (key === 'y') {
+    return
+  }
+  if (key === 'y') {
     ev.preventDefault()
     redo()
-  } else if (key === 'c') {
+    return
+  }
+  const target = ev.target as HTMLElement | null
+  if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) {
+    return
+  }
+  if (key === 'c') {
     ev.preventDefault()
     copySelection()
   } else if (key === 'x') {

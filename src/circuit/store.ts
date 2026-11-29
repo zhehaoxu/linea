@@ -4,6 +4,7 @@ import type {
   CircuitFold,
   CircuitGroup,
   CircuitNode,
+  NodeSlice,
   Selection,
   Tool,
   ViewState,
@@ -12,7 +13,27 @@ import type {
 } from '../types'
 import type { CircuitData } from './persist'
 import { loadStoredCircuit, saveStoredCircuit } from './persist'
-import { nodeFrame } from './specs'
+import {
+  DEFAULT_WIDTH,
+  canSetMergeStart,
+  clampWidth,
+  computeMergeLayout,
+  defaultMergeInputs,
+  displayInputMode,
+  isParametric,
+  maskOf,
+  mergeInputs,
+  nodeFrame,
+  nodeSlices,
+  nodeSpec,
+  nodeWidth,
+  normalizeRadix,
+  parseMergeStart,
+  portWidth,
+  portsMatch,
+} from './specs'
+import { MAX_PORTS, defaultSlices, findSliceError, nextPortId, normalizeSliceText } from './slices'
+import { hasWidthCycle, sliceLimit, syncWidths } from './widths'
 
 let nodeSeq = 0
 let wireSeq = 0
@@ -38,8 +59,24 @@ let committedKey = ''
 let nudgeBase: Snapshot | null = null
 let nudgeTimer: number | undefined
 
+function cloneNode(node: CircuitNode): CircuitNode {
+  return {
+    ...node,
+    ...(node.params
+      ? {
+          params: {
+            ...node.params,
+            ...(node.params.slices
+              ? { slices: node.params.slices.map(slice => ({ ...slice })) }
+              : {}),
+          },
+        }
+      : {}),
+  }
+}
+
 function cloneNodes(nodes: CircuitNode[]): CircuitNode[] {
-  return nodes.map(node => ({ ...node }))
+  return nodes.map(cloneNode)
 }
 
 function cloneWires(wires: Wire[]): Wire[] {
@@ -213,6 +250,14 @@ export function addNode(type: BasicNodeType, x: number, y: number): CircuitNode 
   flushNudge()
   const node: CircuitNode = { id: `n${++nodeSeq}`, type, x: Math.round(x), y: Math.round(y), value: 0 }
   if (type === 'clock') node.freq = 1
+  if (isParametric(type)) {
+    node.params = {
+      width: DEFAULT_WIDTH,
+      ...(type === 'const' ? { value: '0' } : {}),
+      ...(type === 'split' ? { slices: defaultSlices('split', DEFAULT_WIDTH) } : {}),
+      ...(type === 'merge' ? { inputs: defaultMergeInputs(DEFAULT_WIDTH) } : {}),
+    }
+  }
   circuit.nodes.push(node)
   circuit.selection = { nodes: [node.id], wires: [] }
   recordHistory()
@@ -260,6 +305,7 @@ export function removeNode(id: string) {
   flushNudge()
   circuit.nodes = circuit.nodes.filter(node => node.id !== id)
   circuit.wires = circuit.wires.filter(wire => wire.from.nodeId !== id && wire.to.nodeId !== id)
+  normalizeWidths()
   pruneGroups()
   pruneFolds()
   pruneSelection()
@@ -269,20 +315,270 @@ export function removeNode(id: string) {
 export function removeWire(id: string) {
   flushNudge()
   circuit.wires = circuit.wires.filter(wire => wire.id !== id)
+  normalizeWidths()
   pruneSelection()
   recordHistory()
 }
 
-export function connect(from: WireEnd, to: WireEnd) {
-  if (from.nodeId === to.nodeId) return
+export type ConnectIssue = 'width' | 'slice' | null
+
+function operandWired(nodeId: string, ignore?: WireEnd): boolean {
+  return circuit.wires.some(
+    wire =>
+      wire.to.nodeId === nodeId &&
+      (wire.to.port === 'a' || wire.to.port === 'b') &&
+      !(ignore && wire.to.nodeId === ignore.nodeId && wire.to.port === ignore.port),
+  )
+}
+
+function isUnanchored(node: CircuitNode, port: string, ignore?: WireEnd): boolean {
+  const replaced = (wire: Wire) =>
+    Boolean(ignore && wire.to.nodeId === ignore.nodeId && wire.to.port === ignore.port)
+  if (node.type === 'adder') {
+    // 操作数优先：输出侧连线不锁定输入位宽，接上操作数后由 syncWidths 清理不匹配的 sum 线
+    if (port === 'a' || port === 'b') return !operandWired(node.id, ignore)
+    if (port === 'sum') {
+      return (
+        !operandWired(node.id) &&
+        !circuit.wires.some(
+          wire => wire.from.nodeId === node.id && wire.from.port === 'sum' && !replaced(wire),
+        )
+      )
+    }
+    return false
+  }
+  if (node.type === 'split' && port === 'in') {
+    return !circuit.wires.some(
+      wire => wire.to.nodeId === node.id && wire.to.port === 'in' && !replaced(wire),
+    )
+  }
+  return false
+}
+
+export function connectIssue(from: WireEnd, to: WireEnd): ConnectIssue {
+  if (from.nodeId === to.nodeId) return 'width'
+  const fromNode = circuit.nodes.find(node => node.id === from.nodeId)
+  const toNode = circuit.nodes.find(node => node.id === to.nodeId)
+  if (!fromNode || !toNode) return 'width'
+  if (!nodeSpec(fromNode).outs.some(port => port.id === from.port)) return 'width'
+  if (!nodeSpec(toNode).ins.some(port => port.id === to.port)) return 'width'
+  const nextWires = circuit.wires.filter(
+    wire => !(wire.to.nodeId === to.nodeId && wire.to.port === to.port),
+  )
+  nextWires.push({ id: '', from: { ...from }, to: { ...to } })
+  if (hasWidthCycle(circuit.nodes, nextWires)) return 'width'
+  if (portsMatch(fromNode, from.port, toNode, to.port)) return null
+  if (toNode.type === 'merge') {
+    const inputs = mergeInputs(toNode)
+    const index = inputs.findIndex(input => input.id === to.port)
+    if (index < 0) return 'width'
+    const next = inputs.map((input, current) =>
+      current === index ? { ...input, width: portWidth(fromNode, from.port) } : input,
+    )
+    return computeMergeLayout(next) ? null : 'width'
+  }
+  if (isUnanchored(toNode, to.port, to)) {
+    if (toNode.type === 'split') {
+      const width = portWidth(fromNode, from.port)
+      if (findSliceError(nodeSlices(toNode), 'split', width)) return 'slice'
+    }
+    return null
+  }
+  if (isUnanchored(fromNode, from.port)) return null
+  return 'width'
+}
+
+export function canConnect(from: WireEnd, to: WireEnd): boolean {
+  return connectIssue(from, to) === null
+}
+
+function adoptWidth(node: CircuitNode, width: number) {
+  node.params = { ...node.params, width }
+}
+
+function normalizeWidths() {
+  if (syncWidths(circuit.nodes, circuit.wires)) pruneSelection()
+}
+
+export function connect(from: WireEnd, to: WireEnd): boolean {
+  if (connectIssue(from, to) !== null) return false
+  const fromNode = circuit.nodes.find(node => node.id === from.nodeId)
+  const toNode = circuit.nodes.find(node => node.id === to.nodeId)
+  if (!fromNode || !toNode) return false
   flushNudge()
   const existing = circuit.wires.find(
     wire => wire.to.nodeId === to.nodeId && wire.to.port === to.port,
   )
-  if (existing && existing.from.nodeId === from.nodeId && existing.from.port === from.port) return
+  if (existing && existing.from.nodeId === from.nodeId && existing.from.port === from.port) return false
   circuit.wires = circuit.wires.filter(wire => wire !== existing)
+  if (!portsMatch(fromNode, from.port, toNode, to.port)) {
+    if (toNode.type === 'merge') {
+      // 合线器端口宽度由连线推导，syncWidths 会更新输入宽度与输出位宽
+    } else if (isUnanchored(toNode, to.port)) {
+      adoptWidth(toNode, portWidth(fromNode, from.port))
+    } else if (isUnanchored(fromNode, from.port)) {
+      adoptWidth(fromNode, portWidth(toNode, to.port))
+    }
+  }
   circuit.wires.push({ id: `w${++wireSeq}`, from: { ...from }, to: { ...to } })
+  normalizeWidths()
   pruneSelection()
+  recordHistory()
+  return true
+}
+
+export function setNodeWidth(id: string, width: unknown) {
+  const node = circuit.nodes.find(item => item.id === id)
+  if (!node || node.type !== 'const') return
+  const next = clampWidth(width)
+  const previous = nodeWidth(node)
+  if (previous === next) return
+  flushNudge()
+  node.params = { ...node.params, width: next }
+  let value = 0n
+  try {
+    value = BigInt(node.params.value ?? '0')
+  } catch {
+    value = 0n
+  }
+  node.params.value = (value & maskOf(next)).toString()
+  normalizeWidths()
+  recordHistory()
+}
+
+export function setDisplayInputMode(id: string, mode: unknown): boolean {
+  const node = circuit.nodes.find(item => item.id === id)
+  if (!node || node.type !== 'display' || (mode !== 'bits' && mode !== 'bus')) return false
+  if (displayInputMode(node) === mode) return true
+  flushNudge()
+  node.params = { ...node.params, inputMode: mode }
+  normalizeWidths()
+  pruneSelection()
+  recordHistory()
+  return true
+}
+
+export function setNodeSlices(id: string, slices: NodeSlice[]): boolean {
+  const node = circuit.nodes.find(item => item.id === id)
+  if (!node || node.type !== 'split') return false
+  if (!Array.isArray(slices)) return false
+  const limit = sliceLimit(node, circuit.wires)
+  if (findSliceError(slices, 'split', limit)) return false
+  const next = slices.map(slice => ({
+    id: slice.id,
+    text: normalizeSliceText(slice.text, limit) ?? slice.text,
+  }))
+  const current = nodeSlices(node)
+  if (
+    current.length === next.length &&
+    current.every((slice, index) => slice.id === next[index].id && slice.text === next[index].text)
+  ) {
+    return true
+  }
+  flushNudge()
+  node.params = { ...node.params, slices: next }
+  normalizeWidths()
+  recordHistory()
+  return true
+}
+
+export function addMergeInput(id: string): boolean {
+  const node = circuit.nodes.find(item => item.id === id)
+  if (!node || node.type !== 'merge') return false
+  const inputs = mergeInputs(node)
+  const next = [...inputs, { id: nextPortId('merge', inputs), width: 1 }]
+  if (inputs.length >= MAX_PORTS || !computeMergeLayout(next)) return false
+  flushNudge()
+  node.params = { ...node.params, inputs: next }
+  normalizeWidths()
+  recordHistory()
+  return true
+}
+
+export function setMergeInputStart(id: string, index: number, text: unknown): boolean {
+  const node = circuit.nodes.find(item => item.id === id)
+  if (!node || node.type !== 'merge') return false
+  const inputs = mergeInputs(node)
+  const input = inputs[index]
+  if (!input) return false
+  const parsed = parseMergeStart(text)
+  if (!parsed.ok) return false
+  if (parsed.start !== null && !canSetMergeStart(node, index, parsed.start)) return false
+  const next = inputs.map((item, current) => {
+    if (current !== index) return item
+    return parsed.start === null
+      ? { id: item.id, width: item.width }
+      : { id: item.id, width: item.width, start: parsed.start }
+  })
+  if (
+    next.length === inputs.length &&
+    next.every(
+      (item, current) =>
+        item.id === inputs[current].id &&
+        item.width === inputs[current].width &&
+        item.start === inputs[current].start,
+    )
+  ) {
+    return true
+  }
+  flushNudge()
+  node.params = { ...node.params, inputs: next }
+  normalizeWidths()
+  pruneSelection()
+  recordHistory()
+  return true
+}
+
+export function removeMergeInput(id: string, index: number): boolean {
+  const node = circuit.nodes.find(item => item.id === id)
+  if (!node || node.type !== 'merge') return false
+  const inputs = mergeInputs(node)
+  if (inputs.length <= 1 || index < 0 || index >= inputs.length) return false
+  const removed = inputs[index]
+  flushNudge()
+  circuit.wires = circuit.wires.filter(
+    wire => !(wire.to.nodeId === id && wire.to.port === removed.id),
+  )
+  node.params = { ...node.params, inputs: inputs.filter((_, current) => current !== index) }
+  normalizeWidths()
+  pruneSelection()
+  recordHistory()
+  return true
+}
+
+function parseConstValue(raw: unknown): bigint | null {
+  const text = String(raw ?? '').trim()
+  if (!text) return 0n
+  try {
+    if (/^0[xX][0-9a-fA-F]+$/.test(text)) return BigInt(text)
+    if (/^0[bB][01]+$/.test(text)) return BigInt(text)
+    if (/^[+-]?\d+$/.test(text)) return BigInt(text)
+  } catch {
+    return null
+  }
+  return null
+}
+
+export function setConstantValue(id: string, raw: unknown) {
+  const node = circuit.nodes.find(item => item.id === id)
+  if (!node || node.type !== 'const') return
+  const value = parseConstValue(raw)
+  if (value === null) return
+  const masked = value < 0n ? 0n : value & maskOf(nodeWidth(node))
+  const text = masked.toString()
+  if ((node.params?.value ?? '0') === text) return
+  flushNudge()
+  node.params = { ...node.params, value: text }
+  recordHistory()
+}
+
+export function setConstRadix(id: string, raw: unknown) {
+  const node = circuit.nodes.find(item => item.id === id)
+  if (!node || node.type !== 'const') return
+  const radix = normalizeRadix(raw)
+  if (normalizeRadix(node.params?.radix) === radix) return
+  flushNudge()
+  node.params = { ...node.params, radix }
   recordHistory()
 }
 
@@ -308,6 +604,7 @@ export function deleteSelection() {
     wire =>
       !wireIds.has(wire.id) && !nodeIds.has(wire.from.nodeId) && !nodeIds.has(wire.to.nodeId),
   )
+  normalizeWidths()
   pruneGroups()
   pruneFolds()
   circuit.selection = null
@@ -548,7 +845,7 @@ export function copySelection() {
   if (!selection || !selection.nodes.length) return
   const ids = new Set(selection.nodes)
   clipboard = {
-    nodes: circuit.nodes.filter(node => ids.has(node.id)).map(node => ({ ...node })),
+    nodes: circuit.nodes.filter(node => ids.has(node.id)).map(cloneNode),
     wires: cloneWires(
       circuit.wires.filter(wire => ids.has(wire.from.nodeId) && ids.has(wire.to.nodeId)),
     ),
@@ -585,7 +882,7 @@ export function pasteClipboard() {
   const nodes = data.nodes.map(node => {
     const id = `n${++nodeSeq}`
     idMap.set(node.id, id)
-    return { ...node, id, x: node.x + offset, y: node.y + offset }
+    return { ...cloneNode(node), id, x: node.x + offset, y: node.y + offset }
   })
   const wires: Wire[] = data.wires.map(wire => ({
     id: `w${++wireSeq}`,
@@ -672,6 +969,7 @@ export function importCircuit(data: CircuitData) {
   circuit.running = false
   circuit.time = 0
   syncSequences()
+  normalizeWidths()
   recordHistory()
 }
 
@@ -703,6 +1001,16 @@ export function cycleClockFreq(id: string) {
   recordHistory()
 }
 
+export function setClockFreq(id: string, rate: unknown) {
+  const node = circuit.nodes.find(item => item.id === id)
+  if (node?.type !== 'clock') return
+  const next = typeof rate === 'number' ? rate : Number(rate)
+  if (!CLOCK_RATES.includes(next) || (node.freq ?? 1) === next) return
+  flushNudge()
+  node.freq = next
+  recordHistory()
+}
+
 const stored = loadStoredCircuit()
 if (stored) {
   circuit.nodes = cloneNodes(stored.nodes)
@@ -712,6 +1020,7 @@ if (stored) {
   pruneGroups()
   pruneFolds()
   syncSequences()
+  normalizeWidths()
 }
 past = []
 future = []

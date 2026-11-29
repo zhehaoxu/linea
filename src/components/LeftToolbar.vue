@@ -12,7 +12,7 @@ import {
 import { i18n, t, type MessageKey } from '../i18n'
 import type { BasicNodeType, NodeType, Vec } from '../types'
 
-type CategoryKey = 'input' | 'gates' | 'output' | 'sequential'
+type CategoryKey = 'input' | 'gates' | 'bus' | 'output' | 'sequential'
 type FlyoutKey = CategoryKey | 'templates'
 
 interface Category {
@@ -47,6 +47,17 @@ const CATEGORIES: Category[] = [
     ],
   },
   {
+    key: 'bus',
+    labelKey: 'category.bus',
+    icon: 'adder',
+    items: [
+      { type: 'adder', labelKey: 'node.adder' },
+      { type: 'split', labelKey: 'node.split' },
+      { type: 'merge', labelKey: 'node.merge' },
+      { type: 'const', labelKey: 'node.const' },
+    ],
+  },
+  {
     key: 'output',
     labelKey: 'category.output',
     icon: 'lamp',
@@ -75,6 +86,7 @@ const openKey = ref<FlyoutKey | null>(null)
 const pinned = reactive<Record<FlyoutKey, boolean>>({
   input: false,
   gates: false,
+  bus: false,
   output: false,
   sequential: false,
   templates: false,

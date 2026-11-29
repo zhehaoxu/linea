@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Bit, CircuitNode, NodeType, Vec } from '../types'
-import { NODE_SPECS, nodeFrame, textMetrics } from '../circuit/specs'
+import type { CircuitNode, NodeType, Signal, Vec } from '../types'
+import { frameFromSpec, nodeSpec, textMetrics, constRadix, formatConstValue, displayInputMode } from '../circuit/specs'
 import { nodeLabel } from '../i18n'
 
 const props = defineProps<{
@@ -10,11 +10,12 @@ const props = defineProps<{
   connectedIns: string[]
   connectedOuts: string[]
   hoverPort: string | null
+  invalidPort?: string | null
   running: boolean
   editing: boolean
   editingText?: string
-  inValues: Record<string, Bit>
-  outValues: Record<string, Bit>
+  inValues: Record<string, Signal>
+  outValues: Record<string, Signal>
 }>()
 
 const emit = defineEmits<{
@@ -24,7 +25,10 @@ const emit = defineEmits<{
   (e: 'menu', payload: { id: string; event: MouseEvent }): void
 }>()
 
-type GateType = Exclude<NodeType, 'switch' | 'clock' | 'lamp' | 'display' | 'dff' | 'text'>
+type GateType = Exclude<
+  NodeType,
+  'switch' | 'clock' | 'lamp' | 'display' | 'dff' | 'text' | 'adder' | 'split' | 'merge' | 'const'
+>
 
 interface GateArt {
   fill: string
@@ -82,9 +86,23 @@ function gateArt(type: NodeType): GateArt | null {
   return ART[type]
 }
 
-const spec = computed(() => NODE_SPECS[props.node.type])
+const spec = computed(() => nodeSpec(props.node))
 const art = computed(() => gateArt(props.node.type))
+const constValue = computed(() =>
+  formatConstValue(props.node.params?.value ?? '0', constRadix(props.node)),
+)
+const constLabel = computed(() => {
+  const text = constValue.value
+  return text.length > 6 ? `${text.slice(0, 5)}…` : text
+})
 const textLines = computed(() => (props.node.text ?? '').split('\n'))
+const anyOutLive = computed(
+  () => props.running && spec.value.outs.some(port => isOn(props.outValues[port.id])),
+)
+
+function isOn(value: Signal | undefined): boolean {
+  return value !== undefined && value !== 0n
+}
 
 type SegKey = 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g'
 
@@ -115,10 +133,12 @@ const OVERFLOW_SEGMENTS = new Set<SegKey>(['g'])
 const display = computed(() => {
   if (!props.running) return { on: new Set<SegKey>(), over: false }
   const value =
-    (props.inValues.a ?? 0) |
-    ((props.inValues.b ?? 0) << 1) |
-    ((props.inValues.c ?? 0) << 2) |
-    ((props.inValues.d ?? 0) << 3)
+    displayInputMode(props.node) === 'bus'
+      ? Number(props.inValues.in ?? 0n) & 0xf
+      : (props.inValues.a === 1n ? 1 : 0) |
+        (props.inValues.b === 1n ? 2 : 0) |
+        (props.inValues.c === 1n ? 4 : 0) |
+        (props.inValues.d === 1n ? 8 : 0)
   if (value > 9) return { on: OVERFLOW_SEGMENTS, over: true }
   return { on: new Set(DIGIT_SEGMENTS[value].split('') as SegKey[]), over: false }
 })
@@ -128,7 +148,11 @@ const frame = computed(() => {
     const metrics = textMetrics(props.editingText)
     return { x: -8, y: -5, w: metrics.width + 14, h: metrics.height + 10 }
   }
-  const rect = nodeFrame(props.node)
+  if (props.node.type === 'text') {
+    const metrics = textMetrics(props.node.text ?? '')
+    return { x: -8, y: -5, w: metrics.width + 14, h: metrics.height + 10 }
+  }
+  const rect = frameFromSpec(props.node, spec.value)
   return { x: rect.x - props.node.x, y: rect.y - props.node.y, w: rect.w, h: rect.h }
 })
 </script>
@@ -181,7 +205,7 @@ const frame = computed(() => {
     <template v-else-if="node.type === 'clock'">
       <path class="stub" d="M48 18H58" />
       <rect class="gate-body" x="0" y="0" :width="spec.width" :height="spec.height" rx="10" />
-      <path class="clock-wave" :class="{ live: running && outValues.out === 1 }" d="M9 23H16V13H25V23H34V13H39" />
+      <path class="clock-wave" :class="{ live: running && isOn(outValues.out) }" d="M9 23H16V13H25V23H34V13H39" />
       <text class="mini" x="24" y="32" text-anchor="middle">{{ node.freq ?? 1 }}Hz</text>
     </template>
 
@@ -189,7 +213,7 @@ const frame = computed(() => {
       <path class="stub" d="M-10 14H0M-10 38H0M60 16H70M60 40H70" />
       <rect
         class="gate-body"
-        :class="{ live: running && outValues.q === 1 }"
+        :class="{ live: running && isOn(outValues.q) }"
         x="0"
         y="0"
         :width="spec.width"
@@ -206,7 +230,7 @@ const frame = computed(() => {
     <template v-else-if="node.type === 'lamp'">
       <path class="stub" d="M-10 24H0" />
       <rect class="gate-body" x="0" y="0" :width="spec.width" :height="spec.height" rx="14" />
-      <circle class="lamp-core" :class="{ on: running && inValues.a === 1 }" cx="24" cy="20" r="8.5" />
+      <circle class="lamp-core" :class="{ on: running && inValues.a === 1n }" cx="24" cy="20" r="8.5" />
       <path class="lamp-base" d="M18.5 32.5H29.5M21.5 36.5H26.5" />
     </template>
 
@@ -229,7 +253,7 @@ const frame = computed(() => {
         x="4"
         :y="port.y + 3.4"
       >{{ port.label }}</text>
-      <g class="display-segs" transform="translate(36 16)">
+      <g class="display-segs" transform="translate(32 16)">
         <path
           v-for="key in SEG_KEYS"
           :key="key"
@@ -240,9 +264,99 @@ const frame = computed(() => {
       </g>
     </template>
 
+    <template v-else-if="node.type === 'adder'">
+      <path v-for="port in spec.ins" :key="`stub-${port.id}`" class="stub" :d="`M-10 ${port.y}H0`" />
+      <path v-for="port in spec.outs" :key="`ostub-${port.id}`" class="stub" :d="`M76 ${port.y}H86`" />
+      <rect
+        class="gate-body"
+        :class="{ live: running && isOn(outValues.sum) }"
+        x="0"
+        y="0"
+        :width="spec.width"
+        :height="spec.height"
+        rx="10"
+      />
+      <text
+        class="adder-sign"
+        :x="spec.width / 2"
+        :y="spec.height / 2"
+        text-anchor="middle"
+        dominant-baseline="central"
+      >+</text>
+      <text class="label" x="5" :y="17.5">A</text>
+      <text class="label" x="5" :y="35.5">B</text>
+      <text class="label" x="5" :y="53.5">Ci</text>
+      <text class="label" x="71" :y="26.5" text-anchor="end">S</text>
+      <text class="label" x="71" :y="53.5" text-anchor="end">Co</text>
+    </template>
+
+    <template v-else-if="node.type === 'const'">
+      <path class="stub" d="M56 17H66" />
+      <rect
+        class="gate-body"
+        :class="{ live: running && isOn(outValues.out) }"
+        x="0"
+        y="0"
+        :width="spec.width"
+        :height="spec.height"
+        rx="9"
+      />
+      <text
+        class="const-value"
+        :x="spec.width / 2"
+        :y="spec.height / 2"
+        text-anchor="middle"
+        dominant-baseline="central"
+      >{{ constLabel }}</text>
+    </template>
+
+    <template v-else-if="node.type === 'split'">
+      <path class="stub" :d="`M-10 ${spec.height / 2}H0`" />
+      <path v-for="port in spec.outs" :key="`stub-${port.id}`" class="stub" :d="`M52 ${port.y}H62`" />
+      <rect
+        class="gate-body"
+        :class="{ live: anyOutLive }"
+        x="0"
+        y="0"
+        :width="spec.width"
+        :height="spec.height"
+        rx="9"
+      />
+      <text
+        v-for="port in spec.outs"
+        :key="`bit-${port.id}`"
+        class="bit-label"
+        x="46"
+        :y="port.y + 3.2"
+        text-anchor="end"
+      >{{ port.label }}</text>
+    </template>
+
+    <template v-else-if="node.type === 'merge'">
+      <path v-for="port in spec.ins" :key="`stub-${port.id}`" class="stub" :d="`M-10 ${port.y}H0`" />
+      <path class="stub" :d="`M52 ${spec.height / 2}H62`" />
+      <rect
+        class="gate-body"
+        :class="{ live: running && isOn(outValues.out) }"
+        x="0"
+        y="0"
+        :width="spec.width"
+        :height="spec.height"
+        rx="9"
+      />
+      <template v-for="port in spec.ins" :key="`slice-${port.id}`">
+        <text
+          v-if="port.label"
+          class="bit-label"
+          x="6"
+          :y="port.y + 3.2"
+        >{{ port.label }}</text>
+      </template>
+    </template>
+
     <template v-else-if="art">
       <path v-for="d in art.stubs" :key="d" class="stub" :d="d" />
-      <path class="gate-body" :class="{ live: running && outValues.out === 1 }" :d="art.fill" />
+      <path class="gate-body" :class="{ live: running && isOn(outValues.out) }" :d="art.fill" />
       <path v-for="d in art.arcs ?? []" :key="d" class="arc" :d="d" />
       <circle v-if="art.bubble" class="bubble" :cx="art.bubble.x" :cy="art.bubble.y" r="4.5" />
     </template>
@@ -252,8 +366,9 @@ const frame = computed(() => {
         class="pin-dot"
         :class="{
           filled: connectedIns.includes(port.id),
-          live: running && inValues[port.id] === 1,
+          live: running && isOn(inValues[port.id]),
           hot: hoverPort === port.id,
+          invalid: invalidPort === port.id,
         }"
         :cx="port.x"
         :cy="port.y"
@@ -271,7 +386,7 @@ const frame = computed(() => {
     <g v-for="port in spec.outs" :key="`out-${port.id}`">
       <circle
         class="pin-dot"
-        :class="{ filled: connectedOuts.includes(port.id), live: running && outValues[port.id] === 1 }"
+        :class="{ filled: connectedOuts.includes(port.id), live: running && isOn(outValues[port.id]) }"
         :cx="port.x"
         :cy="port.y"
         r="3.2"
@@ -420,6 +535,34 @@ const frame = computed(() => {
   fill: var(--accent-soft);
   stroke: var(--accent);
   stroke-width: 2;
+}
+
+.pin-dot.invalid {
+  fill: #fdecec;
+  stroke: #c76a6a;
+  stroke-width: 2;
+}
+
+.adder-sign {
+  font-size: 20px;
+  font-weight: 400;
+  fill: #59627a;
+  user-select: none;
+}
+
+.const-value {
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.2px;
+  fill: var(--ink-soft);
+  user-select: none;
+}
+
+.bit-label {
+  font-size: 9px;
+  font-weight: 500;
+  fill: #8a92a4;
+  user-select: none;
 }
 
 .pin-hit {

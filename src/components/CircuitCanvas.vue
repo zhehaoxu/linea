@@ -6,11 +6,15 @@ import {
   addText,
   alignSelection,
   canAlignSelection,
+  canConnect,
   circuit,
   clipboardState,
+  CLOCK_RATES,
+  addMergeInput,
   collapseFold,
   collapseMode,
   connect,
+  connectIssue,
   copySelection,
   cutSelection,
   cycleClockFreq,
@@ -22,25 +26,37 @@ import {
   nudgeSelection,
   pasteClipboard,
   recordHistory,
+  removeMergeInput,
   removeNode,
   renameFold,
   selectAll,
+  setClockFreq,
+  setConstantValue,
+  setConstRadix,
+  setDisplayInputMode,
+  setMergeInputStart,
+  setNodeSlices,
+  setNodeWidth,
   toggleNode,
   toggleSelectionCollapse,
   unfoldFold,
   ungroupSelection,
 } from '../circuit/store'
 import type { AlignEdge } from '../circuit/store'
-import { NODE_SPECS, nodeFrame, portPointOf, textMetrics, wirePath } from '../circuit/specs'
+import { NODE_SPECS, DEFAULT_WIDTH, MAX_WIDTH, clampWidth, constRadix, displayInputMode, formatConstValue, mergeInputs, mergeWidth, nodeFrame, nodeSlices, nodeSpec, portPointOf, portWidth, textMetrics, wirePath } from '../circuit/specs'
+import { findSliceError, MAX_PORTS, nextPortId, parseSliceText, type SliceError } from '../circuit/slices'
+import { sliceLimit } from '../circuit/widths'
 import { advance, createRuntime, simulate, type Simulation } from '../circuit/simulate'
-import { t, modLabel, shiftLabel } from '../i18n'
+import { t, modLabel, shiftLabel, nodeLabel } from '../i18n'
 import type {
   BasicNodeType,
-  Bit,
   CircuitFold,
   CircuitGroup,
   CircuitNode as CircuitNodeData,
+  DisplayInputMode,
+  NodeSlice,
   NodeType,
+  Signal,
   Vec,
   WireEnd,
 } from '../types'
@@ -88,7 +104,7 @@ const wiring = ref<{ from: WireEnd; x: number; y: number } | null>(null)
 const hoverIn = ref<WireEnd | null>(null)
 const TICK = 50
 const EMPTY_PORTS: string[] = []
-const EMPTY_VALUES: Record<string, Bit> = {}
+const EMPTY_VALUES: Record<string, Signal> = {}
 let runtime = createRuntime()
 let timer: number | undefined
 let cascade = 0
@@ -156,6 +172,7 @@ const alignPos = ref({ left: 0, top: 0 })
 const selectedNodeIds = computed(() => new Set(circuit.selection?.nodes ?? []))
 const selectedWireIds = computed(() => new Set(circuit.selection?.wires ?? []))
 const nodeById = computed(() => new Map(circuit.nodes.map(node => [node.id, node])))
+const nodeFrames = computed(() => new Map(circuit.nodes.map(node => [node.id, nodeFrame(node)])))
 const groupByNode = computed(() => {
   const map = new Map<string, CircuitGroup>()
   for (const group of circuit.groups) {
@@ -303,6 +320,252 @@ interface RenameState {
 const renaming = ref<RenameState | null>(null)
 const renameValue = ref('')
 const renameRef = ref<HTMLInputElement | null>(null)
+
+const propsOpen = ref(false)
+const propsTabRef = ref<HTMLButtonElement | null>(null)
+const propsWidth = ref(DEFAULT_WIDTH)
+const propsValue = ref('0')
+const propsSlices = ref<NodeSlice[]>([])
+const propsStarts = ref<string[]>([])
+const propsStartError = ref(false)
+const propsSelected = computed(() => {
+  const selection = circuit.selection
+  if (!selection || selection.nodes.length !== 1) return null
+  return circuit.nodes.find(node => node.id === selection.nodes[0]) ?? null
+})
+const propsNode = computed(() => (propsOpen.value ? propsSelected.value : null))
+const propsSliced = computed(() => propsNode.value?.type === 'split')
+const propsSliceLimit = computed(() => {
+  const node = propsNode.value
+  return node ? sliceLimit(node, circuit.wires) : DEFAULT_WIDTH
+})
+const propsSliceError = computed<SliceError | null>(() => {
+  const node = propsNode.value
+  if (!node || node.type !== 'split') return null
+  return findSliceError(propsSlices.value, 'split', propsSliceLimit.value)
+})
+const propsInputs = computed(() =>
+  propsNode.value?.type === 'merge' ? mergeInputs(propsNode.value) : [],
+)
+const propsInputPorts = computed(() => {
+  const node = propsNode.value
+  if (!node || node.type !== 'merge') return []
+  const inputs = mergeInputs(node)
+  return nodeSpec(node).ins.flatMap(port => {
+    const index = inputs.findIndex(input => input.id === port.id)
+    return index < 0 ? [] : [{ input: inputs[index], index, label: port.label ?? inputs[index].id }]
+  })
+})
+const propsInputsFull = computed(() => {
+  const node = propsNode.value
+  return !node || node.type !== 'merge' || propsInputs.value.length >= MAX_PORTS || mergeWidth(node) >= MAX_WIDTH
+})
+const propsEmpty = computed(() => {
+  const count = circuit.selection?.nodes.length ?? 0
+  return count > 1 ? t('props.multi', { count }) : t('props.empty')
+})
+const propsWidthEditable = computed(() => propsNode.value?.type === 'const')
+const propsDisplay = computed(() => propsNode.value?.type === 'display')
+const propsDisplayMode = computed(() => (propsNode.value ? displayInputMode(propsNode.value) : 'bits'))
+const propsHasSettings = computed(() => {
+  const type = propsNode.value?.type
+  return (
+    type === 'const' ||
+    type === 'display' ||
+    type === 'split' ||
+    type === 'merge' ||
+    type === 'switch' ||
+    type === 'clock'
+  )
+})
+const switchState = computed(() => (propsNode.value?.value === 1 ? 1 : 0))
+const clockFreq = computed(() => propsNode.value?.freq ?? 1)
+const propsRadix = computed(() => (propsNode.value ? constRadix(propsNode.value) : 'dec'))
+
+function propsConstText(node: CircuitNodeData): string {
+  return formatConstValue(node.params?.value ?? '0', constRadix(node))
+}
+
+watch(
+  () =>
+    [
+      propsSelected.value?.id,
+      propsSelected.value?.params?.width,
+      propsSelected.value?.params?.value,
+      propsSelected.value?.params?.radix,
+    ] as const,
+  () => {
+    const node = propsSelected.value
+    if (!node) return
+    propsWidth.value = clampWidth(node.params?.width ?? DEFAULT_WIDTH)
+    propsValue.value = propsConstText(node)
+  },
+  { immediate: true },
+)
+
+watch(
+  () => {
+    const node = propsSelected.value
+    if (!node) return ''
+    const slices = node.params?.slices
+    return `${node.id}|${slices ? slices.map(slice => `${slice.id}:${slice.text}`).join(',') : ''}`
+  },
+  () => {
+    const node = propsSelected.value
+    propsSlices.value =
+      node && node.type === 'split' ? nodeSlices(node).map(slice => ({ ...slice })) : []
+  },
+  { immediate: true },
+)
+
+watch(
+  () => {
+    const node = propsSelected.value
+    if (!node || node.type !== 'merge') return ''
+    return `${node.id}|${mergeInputs(node)
+      .map(input => `${input.id}:${input.width}:${input.start ?? ''}`)
+      .join(',')}`
+  },
+  () => {
+    const node = propsSelected.value
+    propsStarts.value =
+      node && node.type === 'merge'
+        ? mergeInputs(node).map(input => (input.start === undefined ? '' : String(input.start)))
+        : []
+    propsStartError.value = false
+  },
+  { immediate: true },
+)
+
+function openProps() {
+  propsOpen.value = true
+}
+
+function closeProps() {
+  propsOpen.value = false
+  propsTabRef.value?.focus()
+}
+
+function toggleProps() {
+  propsOpen.value = !propsOpen.value
+}
+
+function onPropsEnter(ev: KeyboardEvent, apply: () => void) {
+  if (ev.isComposing || ev.keyCode === 229) return
+  ev.preventDefault()
+  apply()
+}
+
+function applyWidth() {
+  const node = propsNode.value
+  if (!node) return
+  setNodeWidth(node.id, propsWidth.value)
+  propsWidth.value = clampWidth(node.params?.width ?? DEFAULT_WIDTH)
+  propsValue.value = propsConstText(node)
+}
+
+function applyValue() {
+  const node = propsNode.value
+  if (!node) return
+  setConstantValue(node.id, propsValue.value)
+  propsValue.value = propsConstText(node)
+}
+
+function applyRadix(radix: 'dec' | 'hex' | 'bin') {
+  const node = propsNode.value
+  if (!node || node.type !== 'const') return
+  setConstRadix(node.id, radix)
+  propsValue.value = propsConstText(node)
+}
+
+function applyDisplayInputMode(mode: DisplayInputMode) {
+  const node = propsNode.value
+  if (!node || node.type !== 'display') return
+  setDisplayInputMode(node.id, mode)
+}
+
+function setSwitchState(value: 0 | 1) {
+  const node = propsNode.value
+  if (!node || node.type !== 'switch') return
+  if ((node.value === 1 ? 1 : 0) === value) return
+  toggleNode(node.id)
+}
+
+function onClockFreqChange(ev: Event) {
+  const node = propsNode.value
+  if (!node || node.type !== 'clock') return
+  setClockFreq(node.id, (ev.target as HTMLSelectElement).value)
+}
+
+function sliceWidthLabel(text: string): string {
+  const parsed = parseSliceText(text, propsSliceLimit.value)
+  return parsed.ok ? t('wire.width', { count: parsed.bits.length }) : '—'
+}
+
+function sliceErrorText(): string {
+  const node = propsNode.value
+  const error = propsSliceError.value
+  if (!node || !error) return ''
+  switch (error.kind) {
+    case 'empty':
+      return t('props.sliceEmpty')
+    case 'tooMany':
+      return t('props.sliceTooMany', { max: MAX_PORTS })
+    case 'syntax':
+      return t('props.sliceSyntax')
+    case 'order':
+      return t('props.sliceOrder')
+    case 'range':
+      return t('props.sliceRange', { max: propsSliceLimit.value - 1 })
+    case 'duplicate':
+      return t('props.sliceDuplicate')
+    case 'overlap':
+      return t('props.sliceOverlap', { bit: error.bit ?? 0 })
+  }
+}
+
+function applySlices() {
+  const node = propsNode.value
+  if (!node || node.type !== 'split') return
+  const ok = setNodeSlices(node.id, propsSlices.value.map(slice => ({ ...slice })))
+  if (ok) propsSlices.value = nodeSlices(node).map(slice => ({ ...slice }))
+}
+
+function addSlicePort() {
+  const node = propsNode.value
+  if (!node || node.type !== 'split' || propsSlices.value.length >= MAX_PORTS) return
+  const id = nextPortId(node.type, propsSlices.value)
+  propsSlices.value = [...propsSlices.value, { id, text: '0' }]
+  applySlices()
+}
+
+function removeSlicePort(index: number) {
+  if (propsSlices.value.length <= 1) return
+  propsSlices.value = propsSlices.value.filter((_, current) => current !== index)
+  applySlices()
+}
+
+function addInputPort() {
+  const node = propsNode.value
+  if (!node || node.type !== 'merge') return
+  addMergeInput(node.id)
+}
+
+function removeInputPort(index: number) {
+  const node = propsNode.value
+  if (!node || node.type !== 'merge') return
+  removeMergeInput(node.id, index)
+}
+
+function applyStart(index: number) {
+  const node = propsNode.value
+  if (!node || node.type !== 'merge') return
+  const ok = setMergeInputStart(node.id, index, propsStarts.value[index] ?? '')
+  propsStartError.value = !ok
+  propsStarts.value = mergeInputs(node).map(input =>
+    input.start === undefined ? '' : String(input.start),
+  )
+}
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 
@@ -539,9 +802,8 @@ function nodesFrame(ids: string[], pad = 10): GroupFrame | null {
   let maxY = -Infinity
   let count = 0
   for (const id of ids) {
-    const node = nodeById.value.get(id)
-    if (!node) continue
-    const frame = nodeFrame(node)
+    const frame = nodeFrames.value.get(id)
+    if (!frame) continue
     minX = Math.min(minX, frame.x)
     minY = Math.min(minY, frame.y)
     maxX = Math.max(maxX, frame.x + frame.w)
@@ -606,7 +868,7 @@ function openFoldAtPoint(point: Vec): CircuitFold | null {
   for (let index = circuit.folds.length - 1; index >= 0; index--) {
     const fold = circuit.folds[index]
     if (fold.collapsed) continue
-    const ids = fold.nodes.filter(id => circuit.nodes.some(node => node.id === id))
+    const ids = fold.nodes.filter(id => nodeById.value.has(id))
     if (ids.length < 2) continue
     const frame = foldFrame(ids)
     if (frame && frameEdgeHit(frame, point)) return fold
@@ -811,7 +1073,7 @@ function findInputNear(point: Vec): WireEnd | null {
   for (const node of circuit.nodes) {
     if (hiddenNodeIds.value.has(node.id)) continue
     if (wiring.value && node.id === wiring.value.from.nodeId) continue
-    for (const port of NODE_SPECS[node.type].ins) {
+    for (const port of nodeSpec(node).ins) {
       const dist = Math.hypot(node.x + port.x - point.x, node.y + port.y - point.y)
       if (dist < bestDist) {
         bestDist = dist
@@ -1026,6 +1288,16 @@ function addNodeCenter(type: BasicNodeType) {
 }
 
 function onKey(ev: KeyboardEvent) {
+  if (ev.isComposing || ev.keyCode === 229) return
+  const keyTarget = ev.target as HTMLElement | null
+  const editable = keyTarget?.closest(
+    'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
+  )
+  if (ev.key === 'Escape' && propsOpen.value) {
+    ev.preventDefault()
+    closeProps()
+    return
+  }
   if (editing.value || renaming.value) return
   if (menu.value) {
     if (ev.key === 'Escape') {
@@ -1036,6 +1308,7 @@ function onKey(ev: KeyboardEvent) {
     if (ev.metaKey || ev.ctrlKey) closeMenu()
     return
   }
+  if (editable) return
   if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'a') {
     ev.preventDefault()
     selectAll()
@@ -1248,6 +1521,7 @@ function onSvgDblClick(ev: MouseEvent) {
   if (hit) {
     if (groupForNode(hit.id)) circuit.selection = { nodes: [hit.id], wires: [] }
     if (hit.type === 'text') beginEdit(hit.id)
+    else openProps()
     return
   }
   const overWire = document
@@ -1301,7 +1575,7 @@ const groupBoxes = computed<GroupBox[]>(() => {
     if (group.nodes.some(id => hiddenNodeIds.value.has(id))) continue
     const frame = groupFrame(group)
     if (!frame) continue
-    const ids = group.nodes.filter(id => circuit.nodes.some(node => node.id === id))
+    const ids = group.nodes.filter(id => nodeById.value.has(id))
     if (!ids.some(id => isNodeSelected(id))) continue
     boxes.push({ id: group.id, ...frame, selected: ids.every(id => isNodeSelected(id)) })
   }
@@ -1334,7 +1608,7 @@ const foldBoxes = computed<FoldBox[]>(() => {
   const boxes: FoldBox[] = []
   for (const fold of circuit.folds) {
     if (fold.collapsed) continue
-    const ids = fold.nodes.filter(id => circuit.nodes.some(node => node.id === id))
+    const ids = fold.nodes.filter(id => nodeById.value.has(id))
     if (ids.length < 2 || ids.some(id => hiddenNodeIds.value.has(id))) continue
     const frame = foldFrame(ids)
     if (!frame) continue
@@ -1377,7 +1651,7 @@ const collapsedBlocks = computed<CollapsedBlock[]>(() => {
   const blocks: CollapsedBlock[] = []
   for (const fold of circuit.folds) {
     if (!fold.collapsed) continue
-    const ids = fold.nodes.filter(id => circuit.nodes.some(node => node.id === id))
+    const ids = fold.nodes.filter(id => nodeById.value.has(id))
     if (!ids.length) continue
     const source = nodesFrame(ids)
     if (!source) continue
@@ -1471,6 +1745,7 @@ interface WireDraft {
   bBlock: CollapsedBlock | null
   aPoint: Vec
   bPoint: Vec
+  width: number
 }
 
 const wireGeometry = computed(() => {
@@ -1480,9 +1755,10 @@ const wireGeometry = computed(() => {
 
   const drafts: WireDraft[] = []
   for (const wire of visibleWires.value) {
-    const aRaw = portPointOf(byId.get(wire.from.nodeId), wire.from.port)
+    const fromNode = byId.get(wire.from.nodeId)
+    const aRaw = portPointOf(fromNode, wire.from.port)
     const bRaw = portPointOf(byId.get(wire.to.nodeId), wire.to.port)
-    if (!aRaw || !bRaw) continue
+    if (!fromNode || !aRaw || !bRaw) continue
     drafts.push({
       id: wire.id,
       aRaw,
@@ -1491,6 +1767,7 @@ const wireGeometry = computed(() => {
       bBlock: blockById.get(foldByNode.get(wire.to.nodeId) ?? '') ?? null,
       aPoint: aRaw,
       bPoint: bRaw,
+      width: portWidth(fromNode, wire.from.port),
     })
   }
 
@@ -1538,17 +1815,51 @@ const wireGeometry = computed(() => {
   return drafts.map(draft => ({
     id: draft.id,
     d: wirePath(draft.aPoint, draft.bPoint),
+    width: draft.width,
+    lx: (draft.aPoint.x + draft.bPoint.x) / 2,
+    ly: (draft.aPoint.y + draft.bPoint.y) / 2,
   }))
 })
 
-const wireViews = computed(() =>
-  wireGeometry.value.map(wire => ({
-    id: wire.id,
-    d: wire.d,
-    selected: isWireSelected(wire.id),
-    on: sim.value?.wires.get(wire.id) === 1,
-  })),
-)
+interface WireView {
+  id: string
+  d: string
+  selected: boolean
+  on: boolean
+  width: number
+  lx: number
+  ly: number
+}
+
+let wireViewCache: WireView[] = []
+
+const wireViews = computed(() => {
+  const geometry = wireGeometry.value
+  const current = sim.value
+  let changed = geometry.length !== wireViewCache.length
+  const next = geometry.map((wire, index) => {
+    const previous = wireViewCache[index]
+    const selected = isWireSelected(wire.id)
+    const on = (current?.wires.get(wire.id) ?? 0n) !== 0n
+    if (
+      previous &&
+      previous.id === wire.id &&
+      previous.d === wire.d &&
+      previous.selected === selected &&
+      previous.on === on &&
+      previous.width === wire.width &&
+      previous.lx === wire.lx &&
+      previous.ly === wire.ly
+    ) {
+      return previous
+    }
+    changed = true
+    return { id: wire.id, d: wire.d, selected, on, width: wire.width, lx: wire.lx, ly: wire.ly }
+  })
+  if (!changed) return wireViewCache
+  wireViewCache = next
+  return next
+})
 
 const ghost = computed(() => {
   const current = wiring.value
@@ -1595,47 +1906,46 @@ const outUsed = computed(() => {
 
 interface NodeSignals {
   type: NodeType
-  ins: Record<string, Bit>
-  outs: Record<string, Bit>
+  ins: Record<string, Signal>
+  outs: Record<string, Signal>
 }
 
-let signalSim: Simulation | null = null
-let signalNodes: CircuitNodeData[] | null = null
 let signalCache = new Map<string, NodeSignals>()
 
 const nodeSignals = computed(() => {
   const current = sim.value
   const nodes = circuit.nodes
-  if (current === signalSim && nodes === signalNodes && nodes.length === signalCache.size) {
-    return signalCache
-  }
+  let changed =
+    nodes.length !== signalCache.size || nodes.some(node => !signalCache.has(node.id))
 
   const next = new Map<string, NodeSignals>()
   for (const node of nodes) {
     const previous = signalCache.get(node.id)
-    const ins: Record<string, Bit> = {}
-    const outs: Record<string, Bit> = {}
+    const spec = nodeSpec(node)
+    const ins: Record<string, Signal> = {}
+    const outs: Record<string, Signal> = {}
     if (current) {
-      for (const port of NODE_SPECS[node.type].ins) {
+      for (const port of spec.ins) {
         const value = current.ins.get(`${node.id}:${port.id}`)
         if (value !== undefined) ins[port.id] = value
       }
-      for (const port of NODE_SPECS[node.type].outs) {
+      for (const port of spec.outs) {
         const value = current.outs.get(`${node.id}:${port.id}`)
         if (value !== undefined) outs[port.id] = value
       }
     }
-    const spec = NODE_SPECS[node.type]
     const unchanged =
       previous?.type === node.type &&
       spec.ins.every(port => previous.ins[port.id] === ins[port.id]) &&
       spec.outs.every(port => previous.outs[port.id] === outs[port.id])
-    next.set(node.id, unchanged ? previous : { type: node.type, ins, outs })
+    if (unchanged) next.set(node.id, previous)
+    else {
+      changed = true
+      next.set(node.id, { type: node.type, ins, outs })
+    }
   }
-  signalSim = current
-  signalNodes = nodes
-  signalCache = next
-  return next
+  if (changed) signalCache = next
+  return signalCache
 })
 
 function connectedIns(nodeId: string): string[] {
@@ -1650,6 +1960,36 @@ function hoverPortOf(nodeId: string): string | null {
   const current = hoverIn.value
   return current && current.nodeId === nodeId ? current.port : null
 }
+
+function invalidPortFor(nodeId: string): string | null {
+  const current = wiring.value
+  const hover = hoverIn.value
+  if (!current || !hover || hover.nodeId !== nodeId) return null
+  return canConnect(current.from, hover) ? null : hover.port
+}
+
+const ghostInvalid = computed(() => {
+  const current = wiring.value
+  const hover = hoverIn.value
+  if (!current || !hover) return false
+  return !canConnect(current.from, hover)
+})
+
+const mismatchTip = computed(() => {
+  const current = wiring.value
+  const hover = hoverIn.value
+  if (!current || !hover) return null
+  const issue = connectIssue(current.from, hover)
+  if (!issue) return null
+  const node = circuit.nodes.find(item => item.id === hover.nodeId)
+  const point = portPointOf(node, hover.port)
+  if (!point) return null
+  return {
+    left: circuit.view.x + point.x * circuit.view.zoom,
+    top: circuit.view.y + point.y * circuit.view.zoom - 16,
+    text: t(issue === 'slice' ? 'wire.sliceMismatch' : 'wire.mismatch'),
+  }
+})
 
 onMounted(() => {
   fitView()
@@ -1721,7 +2061,7 @@ defineExpose({
         <g
           v-for="wire in wireViews"
           :key="wire.id"
-          v-memo="[wire.d, wire.selected, wire.on]"
+          v-memo="[wire.d, wire.selected, wire.on, wire.width, wire.lx, wire.ly]"
           @pointerdown="onWireDown($event, wire.id)"
           @contextmenu.stop.prevent="onWireMenu($event, wire.id)"
         >
@@ -1732,10 +2072,14 @@ defineExpose({
             :class="{
               selected: wire.selected,
               on: wire.on,
+              bus: wire.width > 1,
             }"
           />
+          <text v-if="wire.width > 1" class="wire-width" :x="wire.lx" :y="wire.ly">
+            {{ t('wire.width', { count: wire.width }) }}
+          </text>
         </g>
-        <path v-if="ghost" :d="ghost" class="wire ghost" />
+        <path v-if="ghost" :d="ghost" class="wire ghost" :class="{ invalid: ghostInvalid }" />
         <g
           v-for="block in collapsedBlocks"
           :key="block.id"
@@ -1793,6 +2137,7 @@ defineExpose({
           :connected-ins="connectedIns(node.id)"
           :connected-outs="connectedOuts(node.id)"
           :hover-port="hoverPortOf(node.id)"
+          :invalid-port="invalidPortFor(node.id)"
           :running="circuit.running"
           :editing="editing?.id === node.id"
           :editing-text="editing?.id === node.id ? editValue : undefined"
@@ -1901,6 +2246,209 @@ defineExpose({
       @keydown.stop="onRenameKey"
       @blur="commitRename"
     />
+
+    <div
+      v-if="mismatchTip"
+      class="wire-tip"
+      :style="{ left: `${mismatchTip.left}px`, top: `${mismatchTip.top}px` }"
+    >{{ mismatchTip.text }}</div>
+
+    <div class="props-dock" :class="{ open: propsOpen }">
+      <button
+        ref="propsTabRef"
+        type="button"
+        class="props-tab"
+        :aria-label="propsOpen ? t('props.collapse') : t('props.expand')"
+        :title="propsOpen ? t('props.collapse') : t('props.expand')"
+        :aria-expanded="propsOpen"
+        @click="toggleProps"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M13.5 7 8.5 12l5 5M8.5 7 3.5 12l5 5" />
+        </svg>
+      </button>
+      <aside
+        class="props-panel"
+        role="region"
+        :aria-label="t('props.title')"
+        :inert="!propsOpen"
+        @pointerdown.stop
+        @dblclick.stop
+      >
+        <header class="props-head">
+          <span class="props-eyebrow">{{ t('props.title') }}</span>
+          <span v-if="propsNode" class="props-name">{{ nodeLabel(propsNode.type) }}</span>
+        </header>
+        <p v-if="!propsNode" class="props-empty">{{ propsEmpty }}</p>
+        <p v-else-if="!propsHasSettings" class="props-empty">{{ t('props.none') }}</p>
+        <div v-else class="props-cards">
+          <section v-if="propsWidthEditable" class="props-card">
+            <h3 class="props-card-title">{{ t('props.width') }}</h3>
+            <input
+              v-model.number="propsWidth"
+              class="props-input"
+              type="number"
+              min="1"
+              max="64"
+              step="1"
+              :aria-label="t('props.width')"
+              @change="applyWidth"
+              @keydown.enter="onPropsEnter($event, applyWidth)"
+            />
+            <p class="props-card-note">1–64 · {{ t('props.widthNote') }}</p>
+          </section>
+          <section v-if="propsDisplay" class="props-card">
+            <h3 class="props-card-title">{{ t('props.inputs') }}</h3>
+            <div class="props-seg" role="group" :aria-label="t('props.displayInputMode')">
+              <button
+                type="button"
+                :class="{ on: propsDisplayMode === 'bits' }"
+                :aria-pressed="propsDisplayMode === 'bits'"
+                @click="applyDisplayInputMode('bits')"
+              >{{ t('props.displayBits') }}</button>
+              <button
+                type="button"
+                :class="{ on: propsDisplayMode === 'bus' }"
+                :aria-pressed="propsDisplayMode === 'bus'"
+                @click="applyDisplayInputMode('bus')"
+              >{{ t('props.displayBus') }}</button>
+            </div>
+            <p class="props-card-note">{{ t('props.displayInputHint') }}</p>
+          </section>
+          <section v-if="propsSliced" class="props-card">
+            <h3 class="props-card-title">{{ t('props.slices') }}</h3>
+            <div class="props-slice-list">
+              <div v-for="(slice, index) in propsSlices" :key="slice.id" class="props-slice-row">
+                <input
+                  v-model="slice.text"
+                  class="props-input props-slice-input"
+                  :class="{ invalid: propsSliceError?.index === index }"
+                  type="text"
+                  spellcheck="false"
+                  placeholder="[2:0]"
+                  :aria-label="`${t('props.slices')} ${index + 1}`"
+                  @change="applySlices"
+                  @keydown.enter="onPropsEnter($event, applySlices)"
+                />
+                <span class="props-slice-width">{{ sliceWidthLabel(slice.text) }}</span>
+                <button
+                  type="button"
+                  class="props-slice-remove"
+                  :disabled="propsSlices.length <= 1"
+                  :aria-label="t('props.removePort')"
+                  :title="t('props.removePort')"
+                  @click="removeSlicePort(index)"
+                >×</button>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="props-add-port"
+              :disabled="propsSlices.length >= MAX_PORTS"
+              @click="addSlicePort"
+            >+ {{ t('props.addPort') }}</button>
+            <p v-if="propsSliceError" class="props-slice-error">{{ sliceErrorText() }}</p>
+            <p v-else class="props-card-note">{{ t('props.sliceHint') }}</p>
+          </section>
+          <section v-if="propsNode.type === 'merge'" class="props-card">
+            <h3 class="props-card-title">{{ t('props.inputs') }}</h3>
+            <div class="props-input-list">
+              <div v-for="entry in propsInputPorts" :key="entry.input.id" class="props-input-row">
+                <span class="props-input-name">{{ entry.label }}</span>
+                <input
+                  v-model="propsStarts[entry.index]"
+                  class="props-input props-input-start"
+                  type="text"
+                  spellcheck="false"
+                  :placeholder="t('props.mergeStartAuto')"
+                  :aria-label="`${t('props.mergeStart')} ${entry.label}`"
+                  @change="applyStart(entry.index)"
+                  @keydown.enter="onPropsEnter($event, () => applyStart(entry.index))"
+                />
+                <button
+                  type="button"
+                  class="props-slice-remove"
+                  :disabled="propsInputs.length <= 1"
+                  :aria-label="t('props.removePort')"
+                  :title="t('props.removePort')"
+                  @click="removeInputPort(entry.index)"
+                >×</button>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="props-add-port"
+              :disabled="propsInputsFull"
+              @click="addInputPort"
+            >+ {{ t('props.addPort') }}</button>
+            <p v-if="propsStartError" class="props-slice-error">{{ t('props.mergeStartInvalid') }}</p>
+            <p v-else class="props-card-note">{{ t('props.mergeHint') }}</p>
+          </section>
+          <section v-if="propsNode.type === 'const'" class="props-card">
+            <h3 class="props-card-title">{{ t('props.value') }}</h3>
+            <input
+              v-model="propsValue"
+              class="props-input"
+              type="text"
+              spellcheck="false"
+              placeholder="0x1F"
+              :aria-label="t('props.value')"
+              @change="applyValue"
+              @keydown.enter="onPropsEnter($event, applyValue)"
+            />
+            <div class="props-seg props-radix" role="group" :aria-label="t('props.radix')">
+              <button
+                type="button"
+                :class="{ on: propsRadix === 'dec' }"
+                :aria-pressed="propsRadix === 'dec'"
+                @click="applyRadix('dec')"
+              >{{ t('props.radixDec') }}</button>
+              <button
+                type="button"
+                :class="{ on: propsRadix === 'hex' }"
+                :aria-pressed="propsRadix === 'hex'"
+                @click="applyRadix('hex')"
+              >{{ t('props.radixHex') }}</button>
+              <button
+                type="button"
+                :class="{ on: propsRadix === 'bin' }"
+                :aria-pressed="propsRadix === 'bin'"
+                @click="applyRadix('bin')"
+              >{{ t('props.radixBin') }}</button>
+            </div>
+            <p class="props-card-note">{{ t('props.valueNote') }}</p>
+          </section>
+          <section v-if="propsNode.type === 'switch'" class="props-card">
+            <h3 class="props-card-title">{{ t('props.state') }}</h3>
+            <div class="props-seg">
+              <button
+                type="button"
+                :class="{ on: switchState === 0 }"
+                :aria-pressed="switchState === 0"
+                @click="setSwitchState(0)"
+              >0</button>
+              <button
+                type="button"
+                :class="{ on: switchState === 1 }"
+                :aria-pressed="switchState === 1"
+                @click="setSwitchState(1)"
+              >1</button>
+            </div>
+          </section>
+          <section v-if="propsNode.type === 'clock'" class="props-card">
+            <h3 class="props-card-title">{{ t('props.freq') }}</h3>
+            <select
+              class="props-input props-select"
+              :value="clockFreq"
+              :aria-label="t('props.freq')"
+              @change="onClockFreqChange"
+            >
+              <option v-for="rate in CLOCK_RATES" :key="rate" :value="rate">{{ rate }} Hz</option>
+            </select>
+          </section>
+        </div>
+      </aside>
+    </div>
 
     <Teleport to="body">
       <Transition name="ctx">
@@ -2108,6 +2656,372 @@ defineExpose({
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
+.props-dock {
+  position: absolute;
+  z-index: 7;
+  top: 60px;
+  right: 16px;
+  bottom: 16px;
+  width: 260px;
+  transform: translateX(calc(100% + 10px));
+  transition: transform 0.24s cubic-bezier(0.22, 0.7, 0.3, 1);
+  pointer-events: none;
+}
+
+.props-dock.open {
+  transform: translateX(0);
+}
+
+.props-tab {
+  position: absolute;
+  top: 18px;
+  left: -36px;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--ink-soft);
+  box-shadow: var(--shadow-soft);
+  backdrop-filter: blur(14px);
+  pointer-events: auto;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+
+.props-tab:hover {
+  background: var(--panel-solid);
+  color: var(--ink);
+}
+
+.props-tab svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.24s cubic-bezier(0.22, 0.7, 0.3, 1);
+}
+
+.props-dock.open .props-tab svg {
+  transform: rotate(180deg);
+}
+
+.props-panel {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: var(--shadow-soft);
+  backdrop-filter: blur(14px);
+  visibility: hidden;
+  transition: visibility 0s linear 0.24s;
+  pointer-events: auto;
+  user-select: none;
+}
+
+.props-dock.open .props-panel {
+  visibility: visible;
+  transition: visibility 0s;
+}
+
+.props-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 2px;
+}
+
+.props-eyebrow {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--ink-faint);
+}
+
+.props-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.props-empty {
+  margin: 4px 2px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-faint);
+}
+
+.props-cards {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding-right: 2px;
+}
+
+.props-cards::-webkit-scrollbar {
+  width: 6px;
+}
+
+.props-cards::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: var(--line-strong);
+}
+
+.props-cards::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.props-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-solid);
+}
+
+.props-card-title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.props-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+
+.props-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.props-input[type='number']::-webkit-inner-spin-button,
+.props-input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.props-select {
+  padding-right: 4px;
+  cursor: pointer;
+}
+
+.props-card-note {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--ink-faint);
+}
+
+.props-slice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.props-input-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.props-input-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 28px;
+  padding: 0 4px 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.props-input-name {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.props-input-start {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 6px;
+  text-align: center;
+}
+
+.props-input-start::placeholder {
+  color: var(--ink-faint);
+}
+
+.props-slice-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.props-slice-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.props-slice-input.invalid {
+  border-color: #d9a1a1;
+  background: #fdf4f4;
+}
+
+.props-slice-width {
+  flex: none;
+  min-width: 30px;
+  text-align: right;
+  font-size: 10.5px;
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
+.props-slice-remove {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    color 0.15s,
+    border-color 0.15s;
+}
+
+.props-slice-remove:hover:not(:disabled) {
+  color: #a95858;
+  border-color: #e3c4c4;
+}
+
+.props-slice-remove:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.props-add-port {
+  align-self: flex-start;
+  padding: 4px 9px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    color 0.15s,
+    border-color 0.15s;
+}
+
+.props-add-port:hover:not(:disabled) {
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.props-add-port:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.props-slice-error {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: #a95858;
+}
+
+.props-seg {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--bg);
+}
+
+.props-seg button {
+  flex: 1;
+  height: 26px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--ink-faint);
+  transition:
+    background 0.15s,
+    color 0.15s,
+    box-shadow 0.15s;
+}
+
+.props-seg button:hover {
+  color: var(--ink-soft);
+}
+
+.props-seg button.on {
+  background: var(--panel-solid);
+  color: var(--accent-ink);
+  box-shadow: 0 1px 2px rgba(30, 40, 70, 0.08);
+}
+
+.wire-tip {
+  position: absolute;
+  z-index: 9;
+  transform: translate(-50%, -100%);
+  padding: 4px 8px;
+  background: #fff;
+  border: 1px solid #e3c4c4;
+  border-radius: 8px;
+  color: #a95858;
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: var(--shadow-soft);
+}
+
+.props-radix {
+  margin-top: 8px;
+}
+
 .group-box {
   fill: rgba(108, 121, 220, 0.025);
   stroke: rgba(108, 121, 220, 0.3);
@@ -2275,6 +3189,36 @@ defineExpose({
   pointer-events: none;
 }
 
+.wire.ghost.invalid {
+  stroke: #c76a6a;
+}
+
+.wire.bus {
+  stroke-width: 2.6;
+}
+
+.wire.on.bus {
+  stroke-width: 2.8;
+}
+
+.wire.selected.bus {
+  stroke-width: 3;
+}
+
+.wire-width {
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.2px;
+  fill: var(--ink-faint);
+  text-anchor: middle;
+  dominant-baseline: middle;
+  paint-order: stroke;
+  stroke: var(--bg);
+  stroke-width: 3px;
+  pointer-events: none;
+  user-select: none;
+}
+
 .marquee {
   fill: rgba(108, 121, 220, 0.08);
   stroke: var(--accent);
@@ -2397,5 +3341,14 @@ defineExpose({
 .ctx-leave-to {
   opacity: 0;
   transform: translateY(-3px) scale(0.98);
+}
+
+@media (max-width: 720px) {
+  .props-dock {
+    top: 108px;
+    right: 10px;
+    bottom: 10px;
+    width: 240px;
+  }
 }
 </style>

@@ -36,7 +36,8 @@ function setSwitch(data: CircuitData, id: string, value: Bit) {
 }
 
 function lampValue(data: CircuitData, id: string): Bit {
-  return simulate(data.nodes, data.wires, createRuntime(), 0).ins.get(`${id}:a`) ?? 0
+  const value = simulate(data.nodes, data.wires, createRuntime(), 0).ins.get(`${id}:a`)
+  return value === 1n ? 1 : 0
 }
 
 function bits(value: number, count: number): Bit[] {
@@ -147,8 +148,8 @@ describe('combinational templates', () => {
           setSwitch(data, 'cin', cin)
           const result = simulate(data.nodes, data.wires, createRuntime(), 0)
           const sum = bits(a + b + cin, 5)
-          expect([0, 1, 2, 3].map(index => result.ins.get(`sum${index}:a`))).toEqual(sum.slice(0, 4))
-          expect(result.ins.get('cout:a')).toBe(sum[4])
+          expect([0, 1, 2, 3].map(index => result.ins.get(`sum${index}:a`) === 1n ? 1 : 0)).toEqual(sum.slice(0, 4))
+          expect(result.ins.get('cout:a') === 1n ? 1 : 0).toBe(sum[4])
         }
       }
     }
