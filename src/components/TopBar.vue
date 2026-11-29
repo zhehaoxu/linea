@@ -160,13 +160,13 @@ const redoTip = computed(() => t('topbar.redo', { shiftMod: shiftModLabel }))
 }
 
 .btn.primary {
-  background: var(--accent);
+  background: var(--accent-ink);
   color: #fff;
   box-shadow: 0 1px 2px rgba(80, 92, 184, 0.28);
 }
 
 .btn.primary:hover {
-  background: #5f6cd0;
+  background: #4653ad;
   color: #fff;
 }
 

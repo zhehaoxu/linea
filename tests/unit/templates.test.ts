@@ -208,12 +208,14 @@ describe('sequential templates', () => {
     const runtime = createRuntime()
     const states: Bit[][] = []
     advance(data.nodes, data.wires, runtime, 0)
+    states.push([runtime.ffQ.ff1 ?? 0, runtime.ffQ.ff0 ?? 0])
     for (let edge = 1; edge <= 4; edge += 1) {
       advance(data.nodes, data.wires, runtime, edge * 1000 - 500)
-      states.push([runtime.ffQ.ff1 ?? 0, runtime.ffQ.ff0 ?? 0])
       advance(data.nodes, data.wires, runtime, edge * 1000)
+      states.push([runtime.ffQ.ff1 ?? 0, runtime.ffQ.ff0 ?? 0])
     }
     expect(states).toEqual([
+      [0, 0],
       [0, 1],
       [1, 0],
       [1, 1],

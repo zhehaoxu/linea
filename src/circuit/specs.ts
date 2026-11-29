@@ -47,6 +47,83 @@ export const NODE_SPECS: Record<NodeType, NodeSpec> = {
       { id: 'qbar', x: 70, y: 40 },
     ],
   },
+  mux: {
+    width: 44,
+    height: 60,
+    ins: [
+      { id: 'a', x: -10, y: 10 },
+      { id: 'b', x: -10, y: 30 },
+      { id: 's', x: -10, y: 50 },
+    ],
+    outs: [{ id: 'out', x: 60, y: 30 }],
+  },
+  dec2to4: {
+    width: 60,
+    height: 72,
+    ins: [
+      { id: 'a1', x: -10, y: 18, label: 'A1' },
+      { id: 'a0', x: -10, y: 54, label: 'A0' },
+    ],
+    outs: Array.from({ length: 4 }, (_, index) => ({
+      id: `y${index}`,
+      x: 70,
+      y: 12 + index * 16,
+      label: `Y${index}`,
+    })),
+  },
+  dec3to8: {
+    width: 60,
+    height: 128,
+    ins: [
+      { id: 'a2', x: -10, y: 24, label: 'A2' },
+      { id: 'a1', x: -10, y: 64, label: 'A1' },
+      { id: 'a0', x: -10, y: 104, label: 'A0' },
+    ],
+    outs: Array.from({ length: 8 }, (_, index) => ({
+      id: `y${index}`,
+      x: 70,
+      y: 8 + index * 16,
+      label: `Y${index}`,
+    })),
+  },
+  jkff: {
+    width: 60,
+    height: 64,
+    ins: [
+      { id: 'j', x: -10, y: 16 },
+      { id: 'k', x: -10, y: 34 },
+      { id: 'clk', x: -10, y: 52 },
+    ],
+    outs: [
+      { id: 'q', x: 70, y: 18 },
+      { id: 'qbar', x: 70, y: 46 },
+    ],
+  },
+  tff: {
+    width: 60,
+    height: 52,
+    ins: [
+      { id: 't', x: -10, y: 14 },
+      { id: 'clk', x: -10, y: 38 },
+    ],
+    outs: [
+      { id: 'q', x: 70, y: 16 },
+      { id: 'qbar', x: 70, y: 40 },
+    ],
+  },
+  srlatch: {
+    width: 60,
+    height: 64,
+    ins: [
+      { id: 's', x: -10, y: 16 },
+      { id: 'r', x: -10, y: 34 },
+      { id: 'clk', x: -10, y: 52 },
+    ],
+    outs: [
+      { id: 'q', x: 70, y: 18 },
+      { id: 'qbar', x: 70, y: 46 },
+    ],
+  },
   and: { width: 56, height: 48, ins: TWO_INPUTS, outs: GATE_OUT },
   or: { width: 56, height: 48, ins: TWO_INPUTS, outs: GATE_OUT },
   not: { width: 56, height: 48, ins: ONE_INPUT, outs: GATE_OUT },

@@ -100,6 +100,13 @@ export function nextPortId(type: NodeType, ports: Array<{ id: string }>): string
   return `${prefix}${max + 1}`
 }
 
+export function isValidPortId(id: string, type: NodeType): boolean {
+  if (id.includes(':')) return false
+  if (type === 'split' && id === 'in') return false
+  if (type === 'merge' && id === 'out') return false
+  return true
+}
+
 export function findSliceError(slices: NodeSlice[], type: NodeType, width: number): SliceError | null {
   if (!Array.isArray(slices) || !slices.length) return { index: -1, kind: 'empty' }
   if (slices.length > MAX_PORTS) return { index: -1, kind: 'tooMany' }
@@ -107,7 +114,13 @@ export function findSliceError(slices: NodeSlice[], type: NodeType, width: numbe
   const used = new Map<number, number>()
   for (let index = 0; index < slices.length; index += 1) {
     const slice = slices[index]
-    if (!slice || typeof slice.id !== 'string' || !slice.id || typeof slice.text !== 'string') {
+    if (
+      !slice ||
+      typeof slice.id !== 'string' ||
+      !slice.id ||
+      !isValidPortId(slice.id, type) ||
+      typeof slice.text !== 'string'
+    ) {
       return { index, kind: 'syntax' }
     }
     if (ids.has(slice.id)) return { index, kind: 'syntax' }
@@ -138,5 +151,14 @@ export function trimSlices(
     const bits = parsed.bits.filter(bit => bit < nextWidth)
     if (bits.length) kept.push({ id: slice.id, text: formatSliceText(bits) })
   }
-  return kept.length ? kept : defaultSlices(type, nextWidth)
+  if (kept.length) return kept
+  const used = new Set(slices.map(slice => slice.id))
+  const prefix = type === 'split' ? 'y' : 'x'
+  let candidate = 0
+  return defaultSlices(type, nextWidth).map(slice => {
+    let id = slice.id
+    while (used.has(id)) id = `${prefix}${candidate++}`
+    used.add(id)
+    return { ...slice, id }
+  })
 }

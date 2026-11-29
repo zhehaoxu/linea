@@ -4,7 +4,7 @@ import TopBar from './components/TopBar.vue'
 import LeftToolbar from './components/LeftToolbar.vue'
 import CircuitCanvas from './components/CircuitCanvas.vue'
 import LanguageSwitch from './components/LanguageSwitch.vue'
-import { circuit, clearCircuit, copySelection, cutSelection, duplicateSelection, importCircuit, pasteClipboard, redo, toggleRunning, undo } from './circuit/store'
+import { circuit, clearCircuit, copySelection, cutSelection, duplicateSelection, flushPersist, importCircuit, pasteClipboard, redo, toggleRunning, undo } from './circuit/store'
 import { parseCircuit, serializeCircuit } from './circuit/persist'
 import type { LoadedCircuitTemplate } from './circuit/templates'
 import type { BasicNodeType, Vec } from './types'
@@ -95,6 +95,10 @@ async function handleImportFile(ev: Event) {
 function onShortcut(ev: KeyboardEvent) {
   if (ev.isComposing || ev.keyCode === 229) return
   if (!(ev.metaKey || ev.ctrlKey) || ev.altKey) return
+  const target = ev.target as HTMLElement | null
+  if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) {
+    return
+  }
   const key = ev.key.toLowerCase()
   if (key === 'z') {
     ev.preventDefault()
@@ -105,10 +109,6 @@ function onShortcut(ev: KeyboardEvent) {
   if (key === 'y') {
     ev.preventDefault()
     redo()
-    return
-  }
-  const target = ev.target as HTMLElement | null
-  if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) {
     return
   }
   if (key === 'c') {
@@ -126,9 +126,18 @@ function onShortcut(ev: KeyboardEvent) {
   }
 }
 
-onMounted(() => window.addEventListener('keydown', onShortcut))
+onMounted(() => {
+  window.addEventListener('keydown', onShortcut)
+  window.addEventListener('pagehide', flushPersist)
+  window.addEventListener('beforeunload', flushPersist)
+})
 
-onBeforeUnmount(() => window.removeEventListener('keydown', onShortcut))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onShortcut)
+  window.removeEventListener('pagehide', flushPersist)
+  window.removeEventListener('beforeunload', flushPersist)
+  flushPersist()
+})
 </script>
 
 <template>

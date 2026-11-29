@@ -15,7 +15,7 @@
   ],
   "wires": [
     { "id": "w1", "from": { "nodeId": "clk", "port": "out" }, "to": { "nodeId": "ff0", "port": "clk" } },
-    { "id": "w2", "from": { "nodeId": "ff0", "port": "q" }, "to": { "nodeId": "ff1", "port": "clk" } },
+    { "id": "w2", "from": { "nodeId": "ff0", "port": "qbar" }, "to": { "nodeId": "ff1", "port": "clk" } },
     { "id": "w3", "from": { "nodeId": "ff0", "port": "q" }, "to": { "nodeId": "not0", "port": "a" } },
     { "id": "w4", "from": { "nodeId": "ff1", "port": "q" }, "to": { "nodeId": "not1", "port": "a" } },
     { "id": "w5", "from": { "nodeId": "not0", "port": "out" }, "to": { "nodeId": "ff0", "port": "d" } },

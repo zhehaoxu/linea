@@ -28,6 +28,34 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('persistence flushing', () => {
+  it('does not overwrite externally changed storage when the circuit is clean', async () => {
+    vi.stubGlobal('window', { setTimeout, clearTimeout })
+    const store = await loadStore()
+    const external = 'external-seed'
+    localStorage.setItem(STORAGE_KEY, external)
+    const write = vi.spyOn(localStorage, 'setItem')
+
+    store.flushPersist()
+
+    expect(write).not.toHaveBeenCalled()
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(external)
+  })
+
+  it('flushes pending changes before unload', async () => {
+    vi.stubGlobal('window', { setTimeout, clearTimeout })
+    const store = await loadStore()
+    const node = store.addNode('switch', 0, 0)
+
+    store.flushPersist()
+
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as {
+      nodes: Array<{ id: string }>
+    }
+    expect(saved.nodes.map(item => item.id)).toEqual([node.id])
+  })
+})
+
 describe('circuit history', () => {
   it('starts empty with no undo or redo available', async () => {
     const store = await loadStore()
@@ -1152,6 +1180,27 @@ describe('bus widths', () => {
     expect(split.params?.width).toBe(2)
     expect(slices?.map(slice => slice.text)).toEqual(['1:0'])
     expect(nodeSpec(split).outs.map(port => port.width)).toEqual([2])
+  })
+
+  it('drops wires when a width shrink replaces every splitter port', async () => {
+    const store = await loadStore()
+    const source = store.addNode('const', 0, 0)
+    const split = store.addNode('split', 180, 0)
+    const lamp = store.addNode('lamp', 360, 0)
+
+    store.connect({ nodeId: source.id, port: 'out' }, { nodeId: split.id, port: 'in' })
+    store.setNodeSlices(split.id, [{ id: 'y0', text: '1' }])
+    store.connect({ nodeId: split.id, port: 'y0' }, { nodeId: lamp.id, port: 'a' })
+    store.setNodeWidth(source.id, 1)
+
+    expect(store.circuit.wires).toHaveLength(1)
+    expect(store.circuit.wires[0]).toMatchObject({
+      from: { nodeId: source.id, port: 'out' },
+      to: { nodeId: split.id, port: 'in' },
+    })
+    expect(store.circuit.wires.some(wire => wire.from.nodeId === split.id)).toBe(false)
+    expect(split.params?.slices?.map(slice => slice.id)).not.toContain('y0')
+    expect(nodeSpec(split).outs).toHaveLength(1)
   })
 
   it('clamps widths and masks constant values', async () => {

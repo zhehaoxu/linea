@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { CircuitNode, NodeType, Signal, Vec } from '../types'
 import { frameFromSpec, nodeSpec, textMetrics, constRadix, formatConstValue, displayInputMode } from '../circuit/specs'
-import { nodeLabel } from '../i18n'
+import { nodeLabel, t } from '../i18n'
 
 const props = defineProps<{
   node: CircuitNode
@@ -11,6 +11,7 @@ const props = defineProps<{
   connectedOuts: string[]
   hoverPort: string | null
   invalidPort?: string | null
+  keyboardWiring?: boolean
   running: boolean
   editing: boolean
   editingText?: string
@@ -21,13 +22,14 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'bodydown', payload: { id: string; event: PointerEvent }): void
   (e: 'portdown', payload: { id: string; port: string; dir: 'in' | 'out'; event: PointerEvent }): void
+  (e: 'portactivate', payload: { id: string; port: string; dir: 'in' | 'out' }): void
   (e: 'edit', id: string): void
   (e: 'menu', payload: { id: string; event: MouseEvent }): void
 }>()
 
 type GateType = Exclude<
   NodeType,
-  'switch' | 'clock' | 'lamp' | 'display' | 'dff' | 'text' | 'adder' | 'split' | 'merge' | 'const'
+  'switch' | 'clock' | 'lamp' | 'display' | 'dff' | 'jkff' | 'tff' | 'srlatch' | 'mux' | 'dec2to4' | 'dec3to8' | 'text' | 'adder' | 'split' | 'merge' | 'const'
 >
 
 interface GateArt {
@@ -104,6 +106,11 @@ function isOn(value: Signal | undefined): boolean {
   return value !== undefined && value !== 0n
 }
 
+function pinLabel(id: string, label: string | undefined, dir: 'in' | 'out'): string {
+  const port = label ?? id.toUpperCase()
+  return `${nodeLabel(props.node.type)} · ${t(dir === 'in' ? 'pin.input' : 'pin.output', { port })}`
+}
+
 type SegKey = 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g'
 
 const SEG_KEYS: SegKey[] = ['a', 'b', 'c', 'd', 'e', 'f', 'g']
@@ -163,7 +170,7 @@ const frame = computed(() => {
     :transform="`translate(${node.x} ${node.y})`"
     :data-id="node.id"
     :aria-label="nodeLabel(node.type)"
-    role="button"
+    role="group"
     tabindex="0"
     @pointerdown="emit('bodydown', { id: node.id, event: $event })"
     @dblclick.stop="node.type === 'text' && emit('edit', node.id)"
@@ -225,6 +232,99 @@ const frame = computed(() => {
       <text class="label" x="48" y="20">Q</text>
       <text class="label" x="48" y="44">Q</text>
       <path class="label-bar" d="M48 34H56" />
+    </template>
+
+    <template v-else-if="node.type === 'jkff'">
+      <path class="stub" d="M-10 16H0M-10 34H0M-10 52H0M60 18H70M60 46H70" />
+      <rect
+        class="gate-body"
+        :class="{ live: running && isOn(outValues.q) }"
+        x="0"
+        y="0"
+        :width="spec.width"
+        :height="spec.height"
+        rx="8"
+      />
+      <path class="clk-mark" d="M4 48L10 52L4 56" />
+      <text class="label" x="4" y="20">J</text>
+      <text class="label" x="4" y="38">K</text>
+      <text class="label" x="48" y="22">Q</text>
+      <text class="label" x="48" y="50">Q</text>
+      <path class="label-bar" d="M48 40H56" />
+    </template>
+
+    <template v-else-if="node.type === 'tff'">
+      <path class="stub" d="M-10 14H0M-10 38H0M60 16H70M60 40H70" />
+      <rect
+        class="gate-body"
+        :class="{ live: running && isOn(outValues.q) }"
+        x="0"
+        y="0"
+        :width="spec.width"
+        :height="spec.height"
+        rx="8"
+      />
+      <path class="clk-mark" d="M4 34L10 38L4 42" />
+      <text class="label" x="4" y="18">T</text>
+      <text class="label" x="48" y="20">Q</text>
+      <text class="label" x="48" y="44">Q</text>
+      <path class="label-bar" d="M48 34H56" />
+    </template>
+
+    <template v-else-if="node.type === 'srlatch'">
+      <path class="stub" d="M-10 16H0M-10 34H0M-10 52H0M60 18H70M60 46H70" />
+      <rect
+        class="gate-body"
+        :class="{ live: running && isOn(outValues.q) }"
+        x="0"
+        y="0"
+        :width="spec.width"
+        :height="spec.height"
+        rx="8"
+      />
+      <text class="label" x="4" y="20">S</text>
+      <text class="label" x="4" y="38">R</text>
+      <text class="label" x="4" y="56">CLK</text>
+      <text class="label" x="48" y="22">Q</text>
+      <text class="label" x="48" y="50">Q</text>
+      <path class="label-bar" d="M48 40H56" />
+    </template>
+
+    <template v-else-if="node.type === 'mux'">
+      <path class="stub" d="M-10 10H0M-10 30H0M-10 50H0M44 30H60" />
+      <path class="gate-body" :class="{ live: running && isOn(outValues.out) }" d="M0 0H30L44 16V44L30 60H0Z" />
+      <text class="label" x="4" y="14">0</text>
+      <text class="label" x="4" y="34">1</text>
+      <text class="label" x="4" y="54">S</text>
+    </template>
+
+    <template v-else-if="node.type === 'dec2to4' || node.type === 'dec3to8'">
+      <path v-for="port in spec.ins" :key="`stub-${port.id}`" class="stub" :d="`M-10 ${port.y}H0`" />
+      <path v-for="port in spec.outs" :key="`ostub-${port.id}`" class="stub" :d="`M60 ${port.y}H70`" />
+      <rect
+        class="gate-body"
+        :class="{ live: anyOutLive }"
+        x="0"
+        y="0"
+        :width="spec.width"
+        :height="spec.height"
+        rx="8"
+      />
+      <text
+        v-for="port in spec.ins"
+        :key="`in-label-${port.id}`"
+        class="bit-label"
+        x="5"
+        :y="port.y + 3.2"
+      >{{ port.label }}</text>
+      <text
+        v-for="port in spec.outs"
+        :key="`out-label-${port.id}`"
+        class="bit-label"
+        x="55"
+        :y="port.y + 3.2"
+        text-anchor="end"
+      >{{ port.label }}</text>
     </template>
 
     <template v-else-if="node.type === 'lamp'">
@@ -379,7 +479,17 @@ const frame = computed(() => {
         :cx="port.x"
         :cy="port.y"
         r="9"
+        role="button"
+        tabindex="0"
+        :data-node-id="node.id"
+        :data-port="port.id"
+        :data-dir="'in'"
+        :aria-label="pinLabel(port.id, port.label, 'in')"
+        :aria-invalid="keyboardWiring && invalidPort === port.id ? 'true' : undefined"
+        :aria-describedby="keyboardWiring && invalidPort === port.id ? 'keyboard-wiring-status' : undefined"
         @pointerdown.stop="emit('portdown', { id: node.id, port: port.id, dir: 'in', event: $event })"
+        @keydown.enter.prevent.stop="emit('portactivate', { id: node.id, port: port.id, dir: 'in' })"
+        @keydown.space.prevent.stop="emit('portactivate', { id: node.id, port: port.id, dir: 'in' })"
       />
     </g>
 
@@ -396,7 +506,15 @@ const frame = computed(() => {
         :cx="port.x"
         :cy="port.y"
         r="9"
+        role="button"
+        tabindex="0"
+        :data-node-id="node.id"
+        :data-port="port.id"
+        :data-dir="'out'"
+        :aria-label="pinLabel(port.id, port.label, 'out')"
         @pointerdown.stop="emit('portdown', { id: node.id, port: port.id, dir: 'out', event: $event })"
+        @keydown.enter.prevent.stop="emit('portactivate', { id: node.id, port: port.id, dir: 'out' })"
+        @keydown.space.prevent.stop="emit('portactivate', { id: node.id, port: port.id, dir: 'out' })"
       />
     </g>
 
@@ -568,6 +686,16 @@ const frame = computed(() => {
 .pin-hit {
   fill: transparent;
   cursor: crosshair;
+}
+
+.pin-hit:focus {
+  outline: none;
+}
+
+.pin-hit:focus-visible {
+  stroke: var(--accent);
+  stroke-width: 1.8;
+  stroke-dasharray: 3 2;
 }
 
 .track {

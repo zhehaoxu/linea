@@ -6,7 +6,7 @@ const props = defineProps<{ type: NodeType }>()
 
 type GateType = Exclude<
   NodeType,
-  'switch' | 'clock' | 'lamp' | 'display' | 'dff' | 'text' | 'adder' | 'split' | 'merge' | 'const'
+  'switch' | 'clock' | 'lamp' | 'display' | 'dff' | 'jkff' | 'tff' | 'srlatch' | 'mux' | 'dec2to4' | 'dec3to8' | 'text' | 'adder' | 'split' | 'merge' | 'const'
 >
 
 const GLYPHS: Record<GateType, string[]> = {
@@ -43,6 +43,12 @@ function pathsFor(type: NodeType): string[] {
     type === 'lamp' ||
     type === 'display' ||
     type === 'dff' ||
+    type === 'jkff' ||
+    type === 'tff' ||
+    type === 'srlatch' ||
+    type === 'mux' ||
+    type === 'dec2to4' ||
+    type === 'dec3to8' ||
     type === 'text'
   ) {
     return []
@@ -70,6 +76,32 @@ const paths = computed(() => pathsFor(props.type))
     <path d="M5 3H17A2 2 0 0 1 19 5V15A2 2 0 0 1 17 17H5Z" />
     <path d="M1 7H5M1 13H5M19 6H23M19 14H23" />
     <path d="M5.5 10L8.5 12L5.5 14" />
+  </svg>
+  <svg v-else-if="type === 'jkff'" class="glyph" viewBox="0 0 24 20">
+    <path d="M5 3H17A2 2 0 0 1 19 5V15A2 2 0 0 1 17 17H5Z" />
+    <path d="M1 6H5M1 10H5M1 14H5M19 6H23M19 14H23" />
+    <path d="M5.5 12L8.5 14L5.5 16" />
+  </svg>
+  <svg v-else-if="type === 'tff'" class="glyph" viewBox="0 0 24 20">
+    <path d="M5 3H17A2 2 0 0 1 19 5V15A2 2 0 0 1 17 17H5Z" />
+    <path d="M1 6H5M1 13H5M19 6H23M19 14H23" />
+    <path d="M5.5 11L8.5 13L5.5 15" />
+  </svg>
+  <svg v-else-if="type === 'srlatch'" class="glyph" viewBox="0 0 24 20">
+    <path d="M5 3H17A2 2 0 0 1 19 5V15A2 2 0 0 1 17 17H5Z" />
+    <path d="M1 6H5M1 10H5M1 14H5M19 6H23M19 14H23" />
+  </svg>
+  <svg v-else-if="type === 'mux'" class="glyph" viewBox="0 0 24 20">
+    <path d="M4 3H11L15 7.5V12.5L11 17H4Z" />
+    <path d="M1 6H4M1 10H4M1 14H4M15 10H23" />
+  </svg>
+  <svg v-else-if="type === 'dec2to4'" class="glyph" viewBox="0 0 24 20">
+    <path d="M5 2H17V18H5Z" />
+    <path d="M1 6H5M1 14H5M17 4H23M17 8H23M17 12H23M17 16H23" />
+  </svg>
+  <svg v-else-if="type === 'dec3to8'" class="glyph" viewBox="0 0 24 20">
+    <path d="M5 1H17V19H5Z" />
+    <path d="M1 4H5M1 10H5M1 16H5M17 2H23M17 4.3H23M17 6.6H23M17 8.9H23M17 11.2H23M17 13.5H23M17 15.8H23M17 18H23" />
   </svg>
   <svg v-else-if="type === 'lamp'" class="glyph" viewBox="0 0 24 20">
     <circle cx="12" cy="8.5" r="4.6" />

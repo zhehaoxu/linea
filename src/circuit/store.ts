@@ -125,14 +125,37 @@ function syncHistoryFlags() {
 }
 
 let persistTimer: number | undefined
+let persistDirty = false
+
+function persistCircuit() {
+  if (!persistDirty) return
+  if (saveStoredCircuit(circuit.nodes, circuit.wires, circuit.groups, circuit.folds)) {
+    persistDirty = false
+  }
+}
 
 function schedulePersist() {
   if (typeof window === 'undefined') return
+  persistDirty = true
   if (persistTimer !== undefined) window.clearTimeout(persistTimer)
   persistTimer = window.setTimeout(() => {
     persistTimer = undefined
-    saveStoredCircuit(circuit.nodes, circuit.wires, circuit.groups, circuit.folds)
+    persistCircuit()
   }, 250)
+}
+
+export function flushPersist() {
+  if (typeof window === 'undefined') return
+  flushNudge()
+  if (persistTimer !== undefined) window.clearTimeout(persistTimer)
+  persistTimer = undefined
+  persistCircuit()
+}
+
+export function persistCircuitState() {
+  if (typeof window === 'undefined') return
+  persistDirty = true
+  persistCircuit()
 }
 
 function applySnapshot(snapshot: Snapshot) {

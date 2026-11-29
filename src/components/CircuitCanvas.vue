@@ -25,6 +25,7 @@ import {
   groupSelection,
   nudgeSelection,
   pasteClipboard,
+  persistCircuitState,
   recordHistory,
   removeMergeInput,
   removeNode,
@@ -47,7 +48,7 @@ import { NODE_SPECS, DEFAULT_WIDTH, MAX_WIDTH, clampWidth, constRadix, displayIn
 import { findSliceError, MAX_PORTS, nextPortId, parseSliceText, type SliceError } from '../circuit/slices'
 import { sliceLimit } from '../circuit/widths'
 import { advance, createRuntime, simulate, type Simulation } from '../circuit/simulate'
-import { t, modLabel, shiftLabel, nodeLabel } from '../i18n'
+import { t, i18n, modLabel, shiftLabel, nodeLabel } from '../i18n'
 import type {
   BasicNodeType,
   CircuitFold,
@@ -101,6 +102,7 @@ const panning = ref(false)
 const spaceHeld = ref(false)
 const marquee = ref<MarqueeState | null>(null)
 const wiring = ref<{ from: WireEnd; x: number; y: number } | null>(null)
+const keyboardWiring = ref(false)
 const hoverIn = ref<WireEnd | null>(null)
 const TICK = 50
 const EMPTY_PORTS: string[] = []
@@ -327,7 +329,7 @@ const propsWidth = ref(DEFAULT_WIDTH)
 const propsValue = ref('0')
 const propsSlices = ref<NodeSlice[]>([])
 const propsStarts = ref<string[]>([])
-const propsStartError = ref(false)
+const propsStartError = ref<number | null>(null)
 const propsSelected = computed(() => {
   const selection = circuit.selection
   if (!selection || selection.nodes.length !== 1) return null
@@ -432,7 +434,7 @@ watch(
       node && node.type === 'merge'
         ? mergeInputs(node).map(input => (input.start === undefined ? '' : String(input.start)))
         : []
-    propsStartError.value = false
+    propsStartError.value = null
   },
   { immediate: true },
 )
@@ -561,7 +563,7 @@ function applyStart(index: number) {
   const node = propsNode.value
   if (!node || node.type !== 'merge') return
   const ok = setMergeInputStart(node.id, index, propsStarts.value[index] ?? '')
-  propsStartError.value = !ok
+  propsStartError.value = ok ? null : index
   propsStarts.value = mergeInputs(node).map(input =>
     input.start === undefined ? '' : String(input.start),
   )
@@ -930,6 +932,11 @@ function onSvgDown(ev: PointerEvent) {
     return
   }
   if (ev.button !== 0) return
+  if (keyboardWiring.value) {
+    wiring.value = null
+    keyboardWiring.value = false
+    hoverIn.value = null
+  }
   closeMenu()
   const point = toWorld(ev.clientX, ev.clientY)
   const group = visibleUnitAtPoint(point)
@@ -1035,6 +1042,11 @@ function onPortDown(payload: { id: string; port: string; dir: 'in' | 'out'; even
   }
   if (ev.button !== 0) return
   ev.stopPropagation()
+  if (keyboardWiring.value) {
+    wiring.value = null
+    keyboardWiring.value = false
+    hoverIn.value = null
+  }
   closeMenu()
   if (circuit.tool === 'pan') {
     startPan(ev)
@@ -1045,6 +1057,33 @@ function onPortDown(payload: { id: string; port: string; dir: 'in' | 'out'; even
   wiring.value = { from: { nodeId: id, port }, x: start.x, y: start.y }
   hoverIn.value = null
   capturePointer(ev)
+}
+
+function onPortActivate(payload: { id: string; port: string; dir: 'in' | 'out' }) {
+  if (circuit.tool === 'pan') return
+  const { id, port, dir } = payload
+  if (dir === 'out') {
+    const point = portPointOf(circuit.nodes.find(node => node.id === id), port)
+    if (!point) return
+    closeMenu()
+    circuit.selection = { nodes: [...selectionIdsForNode(id)], wires: [] }
+    wiring.value = { from: { nodeId: id, port }, x: point.x, y: point.y }
+    keyboardWiring.value = true
+    hoverIn.value = null
+    return
+  }
+  if (keyboardWiring.value && wiring.value) {
+    const target = { nodeId: id, port }
+    hoverIn.value = target
+    if (connectIssue(wiring.value.from, target) === null) {
+      connect(wiring.value.from, target)
+      wiring.value = null
+      keyboardWiring.value = false
+      hoverIn.value = null
+    }
+    return
+  }
+  circuit.selection = { nodes: [...selectionIdsForNode(id)], wires: [] }
 }
 
 function onWireDown(ev: PointerEvent, id: string) {
@@ -1121,6 +1160,36 @@ function onSvgMove(ev: PointerEvent) {
   }
 }
 
+function cancelTransient(ev?: PointerEvent) {
+  const moved = drag.value?.moved ?? false
+  if (drag.value) {
+    for (const origin of drag.value.origins) {
+      const node = nodeById.value.get(origin.id)
+      if (!node) continue
+      node.x = origin.x
+      node.y = origin.y
+    }
+  }
+  if (pan.value) {
+    circuit.view.x = pan.value.vx
+    circuit.view.y = pan.value.vy
+  }
+  if (moved) persistCircuitState()
+  drag.value = null
+  pan.value = null
+  panning.value = false
+  marquee.value = null
+  wiring.value = null
+  keyboardWiring.value = false
+  hoverIn.value = null
+  spaceHeld.value = false
+  if (ev && svg.value?.hasPointerCapture(ev.pointerId)) svg.value.releasePointerCapture(ev.pointerId)
+}
+
+function onSvgCancel(ev: PointerEvent) {
+  cancelTransient(ev)
+}
+
 function onSvgUp(ev: PointerEvent) {
   if (pan.value) {
     pan.value = null
@@ -1171,9 +1240,10 @@ function onSvgUp(ev: PointerEvent) {
     }
     marquee.value = null
   }
-  if (wiring.value) {
+  if (wiring.value && !keyboardWiring.value) {
     if (hoverIn.value) connect(wiring.value.from, hoverIn.value)
     wiring.value = null
+    keyboardWiring.value = false
     hoverIn.value = null
   }
   if (svg.value?.hasPointerCapture(ev.pointerId)) svg.value.releasePointerCapture(ev.pointerId)
@@ -1293,6 +1363,24 @@ function onKey(ev: KeyboardEvent) {
   const editable = keyTarget?.closest(
     'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
   )
+  if (keyboardWiring.value && wiring.value && !editable) {
+    if (ev.key === 'Escape') {
+      const from = wiring.value.from
+      wiring.value = null
+      keyboardWiring.value = false
+      hoverIn.value = null
+      ev.preventDefault()
+      restorePinFocus(from.nodeId, from.port, 'out')
+      return
+    }
+    if (ev.key === 'Tab') {
+      hoverIn.value = null
+      return
+    }
+    ev.preventDefault()
+    ev.stopImmediatePropagation()
+    return
+  }
   if (ev.key === 'Escape' && propsOpen.value) {
     ev.preventDefault()
     closeProps()
@@ -1339,6 +1427,7 @@ function onKey(ev: KeyboardEvent) {
   }
   if (ev.key === 'Escape') {
     wiring.value = null
+    keyboardWiring.value = false
     hoverIn.value = null
     marquee.value = null
     circuit.selection = null
@@ -1386,9 +1475,46 @@ function onKeyUp(ev: KeyboardEvent) {
   if (ev.code === 'Space') spaceHeld.value = false
 }
 
+function onWindowFocusIn(ev: FocusEvent) {
+  if (!keyboardWiring.value) return
+  const target = ev.target as Element | null
+  if (target?.closest('.scene')) return
+  wiring.value = null
+  keyboardWiring.value = false
+  hoverIn.value = null
+}
+
 function onWindowBlur() {
-  spaceHeld.value = false
   closeMenu(false)
+  cancelTransient()
+}
+
+function restoreNodeFocus(id: string) {
+  nextTick(() => {
+    const node = [...(stage.value?.querySelectorAll<SVGElement>('.node') ?? [])].find(
+      element => element.dataset.id === id,
+    )
+    ;(node ?? stage.value)?.focus({ preventScroll: true })
+  })
+}
+
+function restorePinFocus(nodeId: string, port: string, dir: 'in' | 'out') {
+  nextTick(() => {
+    const pin = [...(stage.value?.querySelectorAll<SVGElement>('.pin-hit') ?? [])].find(
+      element =>
+        element.dataset.nodeId === nodeId &&
+        element.dataset.port === port &&
+        element.dataset.dir === dir,
+    )
+    ;(pin ?? stage.value)?.focus({ preventScroll: true })
+  })
+}
+
+function restoreFoldFocus(id: string) {
+  nextTick(() => {
+    const fold = stage.value?.querySelector<SVGElement>(`[data-fold-id="${CSS.escape(id)}"]`)
+    ;(fold ?? stage.value)?.focus({ preventScroll: true })
+  })
 }
 
 function beginEdit(id: string) {
@@ -1404,19 +1530,24 @@ function beginEdit(id: string) {
   })
 }
 
-function commitEdit() {
+function commitEdit(restoreFocus = false) {
   const current = editing.value
   if (!current) return
   editing.value = null
   const node = circuit.nodes.find(item => item.id === current.id)
-  if (!node) return
+  if (!node) {
+    if (restoreFocus) stage.value?.focus({ preventScroll: true })
+    return
+  }
   const text = editValue.value.replace(/[ \t]+$/gm, '')
   if (!text.trim()) {
     removeNode(current.id)
+    if (restoreFocus) stage.value?.focus({ preventScroll: true })
     return
   }
   node.text = text
   recordHistory()
+  if (restoreFocus) restoreNodeFocus(current.id)
 }
 
 function cancelEdit() {
@@ -1424,9 +1555,17 @@ function cancelEdit() {
   if (!current) return
   editing.value = null
   const node = circuit.nodes.find(item => item.id === current.id)
-  if (!node) return
-  if (!current.original.trim()) removeNode(current.id)
-  else node.text = current.original
+  if (!node) {
+    stage.value?.focus({ preventScroll: true })
+    return
+  }
+  if (!current.original.trim()) {
+    removeNode(current.id)
+    stage.value?.focus({ preventScroll: true })
+  } else {
+    node.text = current.original
+    restoreNodeFocus(current.id)
+  }
 }
 
 function onEditorKey(ev: KeyboardEvent) {
@@ -1437,7 +1576,7 @@ function onEditorKey(ev: KeyboardEvent) {
   }
   if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
     ev.preventDefault()
-    commitEdit()
+    commitEdit(true)
   }
 }
 
@@ -1454,15 +1593,18 @@ function beginRename() {
   })
 }
 
-function commitRename() {
+function commitRename(restoreFocus = false) {
   const current = renaming.value
   if (!current) return
   renaming.value = null
   renameFold(current.id, renameValue.value)
+  if (restoreFocus) restoreFoldFocus(current.id)
 }
 
 function cancelRename() {
+  const current = renaming.value
   renaming.value = null
+  if (current) restoreFoldFocus(current.id)
 }
 
 function onRenameKey(ev: KeyboardEvent) {
@@ -1473,7 +1615,7 @@ function onRenameKey(ev: KeyboardEvent) {
   }
   if (ev.key === 'Enter' && !ev.isComposing) {
     ev.preventDefault()
-    commitRename()
+    commitRename(true)
   }
 }
 
@@ -1904,6 +2046,38 @@ const outUsed = computed(() => {
   return map
 })
 
+interface NodeConnections {
+  ins: string[]
+  outs: string[]
+}
+
+let connectionCache = new Map<string, NodeConnections>()
+
+const nodeConnections = computed(() => {
+  let changed =
+    circuit.nodes.length !== connectionCache.size ||
+    circuit.nodes.some(node => !connectionCache.has(node.id))
+  const next = new Map<string, NodeConnections>()
+  for (const node of circuit.nodes) {
+    const previous = connectionCache.get(node.id)
+    const ins = occupied.value.get(node.id) ?? EMPTY_PORTS
+    const outs = outUsed.value.get(node.id) ?? EMPTY_PORTS
+    const unchanged =
+      previous &&
+      previous.ins.length === ins.length &&
+      previous.outs.length === outs.length &&
+      previous.ins.every((port, index) => port === ins[index]) &&
+      previous.outs.every((port, index) => port === outs[index])
+    if (unchanged) next.set(node.id, previous)
+    else {
+      changed = true
+      next.set(node.id, { ins, outs })
+    }
+  }
+  if (changed) connectionCache = next
+  return connectionCache
+})
+
 interface NodeSignals {
   type: NodeType
   ins: Record<string, Signal>
@@ -1949,11 +2123,11 @@ const nodeSignals = computed(() => {
 })
 
 function connectedIns(nodeId: string): string[] {
-  return occupied.value.get(nodeId) ?? EMPTY_PORTS
+  return nodeConnections.value.get(nodeId)?.ins ?? EMPTY_PORTS
 }
 
 function connectedOuts(nodeId: string): string[] {
-  return outUsed.value.get(nodeId) ?? EMPTY_PORTS
+  return nodeConnections.value.get(nodeId)?.outs ?? EMPTY_PORTS
 }
 
 function hoverPortOf(nodeId: string): string | null {
@@ -1973,6 +2147,29 @@ const ghostInvalid = computed(() => {
   const hover = hoverIn.value
   if (!current || !hover) return false
   return !canConnect(current.from, hover)
+})
+
+const wiringPortLabel = computed(() => {
+  const from = wiring.value?.from
+  if (!from) return ''
+  const node = circuit.nodes.find(item => item.id === from.nodeId)
+  if (!node) return ''
+  const port = nodeSpec(node).outs.find(item => item.id === from.port)
+  return port?.label ?? from.port.toUpperCase()
+})
+
+const wiringStatus = computed(() => {
+  const current = wiring.value
+  if (!keyboardWiring.value || !current) return ''
+  const hover = hoverIn.value
+  if (hover) {
+    const issue = connectIssue(current.from, hover)
+    if (issue) {
+      const reason = t(issue === 'slice' ? 'wire.sliceMismatch' : 'wire.mismatch')
+      return t('wiring.invalid', { reason })
+    }
+  }
+  return t('wiring.keyboard', { port: wiringPortLabel.value })
 })
 
 const mismatchTip = computed(() => {
@@ -1999,6 +2196,7 @@ onMounted(() => {
   if (stage.value) observer.observe(stage.value)
   window.addEventListener('keydown', onKey)
   window.addEventListener('keyup', onKeyUp)
+  window.addEventListener('focusin', onWindowFocusIn)
   window.addEventListener('blur', onWindowBlur)
   window.addEventListener('resize', onWindowResize)
   window.addEventListener('pointerdown', onWindowPointerDown, true)
@@ -2009,6 +2207,7 @@ onBeforeUnmount(() => {
   observer?.disconnect()
   window.removeEventListener('keydown', onKey)
   window.removeEventListener('keyup', onKeyUp)
+  window.removeEventListener('focusin', onWindowFocusIn)
   window.removeEventListener('blur', onWindowBlur)
   window.removeEventListener('resize', onWindowResize)
   window.removeEventListener('pointerdown', onWindowPointerDown, true)
@@ -2040,7 +2239,7 @@ defineExpose({
       @pointerdown="onSvgDown"
       @pointermove="onSvgMove"
       @pointerup="onSvgUp"
-      @pointercancel="onSvgUp"
+      @pointercancel="onSvgCancel"
       @dblclick="onSvgDblClick"
       @contextmenu.prevent="onCanvasMenu"
       @wheel.prevent="onWheel"
@@ -2061,7 +2260,7 @@ defineExpose({
         <g
           v-for="wire in wireViews"
           :key="wire.id"
-          v-memo="[wire.d, wire.selected, wire.on, wire.width, wire.lx, wire.ly]"
+          v-memo="[wire.d, wire.selected, wire.on, wire.width, wire.lx, wire.ly, i18n.locale]"
           @pointerdown="onWireDown($event, wire.id)"
           @contextmenu.stop.prevent="onWireMenu($event, wire.id)"
         >
@@ -2085,6 +2284,7 @@ defineExpose({
           :key="block.id"
           class="collapsed-block"
           :class="{ selected: block.selected }"
+          :data-fold-id="block.id"
           role="button"
           tabindex="0"
           :aria-label="`${block.label ?? t('group.collapsed', { count: block.count })} · ${t('menu.expand')}`"
@@ -2138,6 +2338,7 @@ defineExpose({
           :connected-outs="connectedOuts(node.id)"
           :hover-port="hoverPortOf(node.id)"
           :invalid-port="invalidPortFor(node.id)"
+          :keyboard-wiring="keyboardWiring"
           :running="circuit.running"
           :editing="editing?.id === node.id"
           :editing-text="editing?.id === node.id ? editValue : undefined"
@@ -2145,6 +2346,7 @@ defineExpose({
           :out-values="nodeSignals.get(node.id)?.outs ?? EMPTY_VALUES"
           @bodydown="onNodeDown"
           @portdown="onPortDown"
+          @portactivate="onPortActivate"
           @edit="beginEdit"
           @menu="onNodeMenu"
         />
@@ -2172,6 +2374,7 @@ defineExpose({
           >{{ frameCaption(fold) }}</text>
           <g
             class="fold-toggle"
+            :data-fold-id="fold.id"
             role="button"
             tabindex="0"
             :aria-label="t('menu.collapse')"
@@ -2222,7 +2425,7 @@ defineExpose({
       }"
       @pointerdown.stop
       @keydown.stop="onEditorKey"
-      @blur="commitEdit"
+      @blur="commitEdit(false)"
     />
 
     <input
@@ -2244,7 +2447,7 @@ defineExpose({
       }"
       @pointerdown.stop
       @keydown.stop="onRenameKey"
-      @blur="commitRename"
+      @blur="commitRename(false)"
     />
 
     <div
@@ -2252,6 +2455,10 @@ defineExpose({
       class="wire-tip"
       :style="{ left: `${mismatchTip.left}px`, top: `${mismatchTip.top}px` }"
     >{{ mismatchTip.text }}</div>
+
+    <p id="keyboard-wiring-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+      {{ wiringStatus }}
+    </p>
 
     <div class="props-dock" :class="{ open: propsOpen }">
       <button
@@ -2327,6 +2534,8 @@ defineExpose({
                   spellcheck="false"
                   placeholder="[2:0]"
                   :aria-label="`${t('props.slices')} ${index + 1}`"
+                  :aria-invalid="propsSliceError?.index === index"
+                  :aria-describedby="propsSliceError?.index === index ? 'props-slice-error' : undefined"
                   @change="applySlices"
                   @keydown.enter="onPropsEnter($event, applySlices)"
                 />
@@ -2347,7 +2556,7 @@ defineExpose({
               :disabled="propsSlices.length >= MAX_PORTS"
               @click="addSlicePort"
             >+ {{ t('props.addPort') }}</button>
-            <p v-if="propsSliceError" class="props-slice-error">{{ sliceErrorText() }}</p>
+            <p v-if="propsSliceError" id="props-slice-error" class="props-slice-error" role="alert">{{ sliceErrorText() }}</p>
             <p v-else class="props-card-note">{{ t('props.sliceHint') }}</p>
           </section>
           <section v-if="propsNode.type === 'merge'" class="props-card">
@@ -2358,10 +2567,13 @@ defineExpose({
                 <input
                   v-model="propsStarts[entry.index]"
                   class="props-input props-input-start"
+                  :class="{ invalid: propsStartError === entry.index }"
                   type="text"
                   spellcheck="false"
                   :placeholder="t('props.mergeStartAuto')"
                   :aria-label="`${t('props.mergeStart')} ${entry.label}`"
+                  :aria-invalid="propsStartError === entry.index"
+                  :aria-describedby="propsStartError === entry.index ? 'props-start-error' : undefined"
                   @change="applyStart(entry.index)"
                   @keydown.enter="onPropsEnter($event, () => applyStart(entry.index))"
                 />
@@ -2381,7 +2593,7 @@ defineExpose({
               :disabled="propsInputsFull"
               @click="addInputPort"
             >+ {{ t('props.addPort') }}</button>
-            <p v-if="propsStartError" class="props-slice-error">{{ t('props.mergeStartInvalid') }}</p>
+            <p v-if="propsStartError !== null" id="props-start-error" class="props-slice-error" role="alert">{{ t('props.mergeStartInvalid') }}</p>
             <p v-else class="props-card-note">{{ t('props.mergeHint') }}</p>
           </section>
           <section v-if="propsNode.type === 'const'" class="props-card">
@@ -2588,6 +2800,18 @@ defineExpose({
   background-image: radial-gradient(circle, var(--dot) 1.1px, rgba(0, 0, 0, 0) 1.2px);
   cursor: default;
   outline: none;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .stage.tool-pan {
@@ -2969,7 +3193,7 @@ defineExpose({
   margin: 0;
   font-size: 10.5px;
   line-height: 1.5;
-  color: #a95858;
+  color: var(--error);
 }
 
 .props-seg {

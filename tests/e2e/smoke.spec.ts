@@ -99,6 +99,12 @@ test('more circuit templates load from JSON files only when selected', async ({ 
   await trigger.click()
   const panel = page.getByRole('group', { name: '电路模板' })
   await expect(panel.locator('.template-item')).toHaveCount(5)
+  await expect
+    .poll(async () => {
+      const box = await panel.boundingBox()
+      return box ? box.y + box.height : Number.POSITIVE_INFINITY
+    })
+    .toBeLessThanOrEqual(page.viewportSize()!.height)
   expect(circuitRequests).toEqual([])
 
   await panel.getByRole('button', { name: '更多', exact: true }).click()
@@ -133,6 +139,10 @@ test('more circuit templates load from JSON files only when selected', async ({ 
 })
 
 test('more template dialog closes with Escape and restores focus', async ({ page }) => {
+  const firstNode = page.locator('.stage .node').first()
+  await firstNode.click()
+  await expect(firstNode.locator('.selected-outline')).toHaveCount(1)
+
   await page.getByRole('button', { name: '电路模板', exact: true }).click()
   const panel = page.getByRole('group', { name: '电路模板' })
   const more = panel.getByRole('button', { name: '更多', exact: true })
@@ -141,6 +151,11 @@ test('more template dialog closes with Escape and restores focus', async ({ page
   const dialog = page.getByRole('dialog', { name: '更多电路模板' })
   await expect(dialog).toBeVisible()
   await expect(dialog.locator('.gallery-card').first()).toBeFocused()
+  const nodeCount = await page.locator('.stage .node').count()
+  await page.keyboard.press('Delete')
+  await expect(page.locator('.stage .node')).toHaveCount(nodeCount)
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(page.locator('.stage .node')).toHaveCount(nodeCount)
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
   await expect(more).toBeFocused()
@@ -612,6 +627,7 @@ test('renames a collapsed block and keeps the name after reload', async ({ page 
 
   await expect(editor).toHaveCount(0)
   await expect(block).toContainText('加法核心')
+  await expect(block).toBeFocused()
   await page.waitForFunction(() =>
     (localStorage.getItem('linea.circuit.v1') ?? '').includes('"label": "加法核心"'),
   )
@@ -662,6 +678,7 @@ test('renames a fold in frame mode and keeps the name in both modes', async ({ p
   await editor.press('Enter')
 
   await expect(frameLabel).toHaveText('加法核心')
+  await expect(page.locator('.fold-toggle')).toBeFocused()
   await collapseFoldFrame(page)
   await expect(block).toContainText('加法核心')
   await page.locator('.card-toggle').click()
@@ -923,6 +940,21 @@ test('circuit changes survive a reload', async ({ page }) => {
   await expect(page.locator('.stage .node .selected-outline')).toHaveCount(0)
 })
 
+test('flushes a pending autosave when reloading immediately', async ({ page }) => {
+  const nodes = page.locator('.stage .node')
+  const initialCount = await nodes.count()
+
+  await page.getByRole('button', { name: '输入器件', exact: true }).click()
+  await page
+    .getByRole('group', { name: '输入器件' })
+    .getByRole('button', { name: '输入开关', exact: true })
+    .click()
+  await expect(nodes).toHaveCount(initialCount + 1)
+
+  await page.reload()
+  await expect(nodes).toHaveCount(initialCount + 1)
+})
+
 test('run and stop toggle simulation state', async ({ page }) => {
   const run = page.getByRole('button', { name: '运行', exact: true })
   const stop = page.getByRole('button', { name: '停止', exact: true })
@@ -965,11 +997,89 @@ test('dragging a device from the toolbar drops it at the pointer', async ({ page
   expect(Math.abs(added.y + added.height / 2 - dropY)).toBeLessThan(2)
 })
 
+test('new parts appear in the flyouts and can be added', async ({ page }) => {
+  await page.locator('.toolbar .tool[data-label="基础门"]').click()
+  const mux = page
+    .getByRole('group', { name: '基础门' })
+    .getByRole('button', { name: '2:1 多路选择器', exact: true })
+  await expect(mux).toBeVisible()
+  await mux.click()
+  await expect(page.locator('.stage .node[aria-label="2:1 多路选择器"]')).toHaveCount(1)
+
+  await page.locator('.toolbar .tool[data-label="基础门"]').click()
+  for (const name of ['2–4 译码器', '3–8 译码器']) {
+    await expect(page.getByRole('group', { name: '基础门' }).getByRole('button', { name, exact: true })).toBeVisible()
+  }
+  await page.getByRole('group', { name: '基础门' }).getByRole('button', { name: '3–8 译码器', exact: true }).click()
+  await expect(page.locator('.stage .node[aria-label="3–8 译码器"]')).toHaveCount(1)
+
+  await page.locator('.toolbar .tool[data-label="时序器件"]').click()
+  const sequential = page.getByRole('group', { name: '时序器件' })
+  for (const name of ['D 触发器', 'JK 触发器', 'T 触发器', '门控 SR 锁存器']) {
+    await expect(sequential.getByRole('button', { name, exact: true })).toBeVisible()
+  }
+  await sequential.getByRole('button', { name: 'JK 触发器', exact: true }).click()
+  await expect(page.locator('.stage .node[aria-label="JK 触发器"]')).toHaveCount(1)
+  await expect(page.locator('.stage .node[aria-label="T 触发器"]')).toHaveCount(0)
+})
+
+test('the expanded gates flyout stays usable in a short viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 420 })
+  await page.locator('.toolbar .tool[data-label="基础门"]').click()
+  const flyout = page.getByRole('group', { name: '基础门' })
+  await expect(flyout).toHaveCSS('overflow-y', 'auto')
+  const box = await flyout.boundingBox()
+  expect(box).not.toBeNull()
+  expect(box!.y + box!.height).toBeLessThanOrEqual(420)
+
+  const decoder = flyout.getByRole('button', { name: '3–8 译码器', exact: true })
+  await decoder.click()
+  await expect(page.locator('.stage .node[aria-label="3–8 译码器"]')).toHaveCount(1)
+})
+
+test('a 3-to-8 decoder labels its pins and moves the active output with its inputs', async ({ page }) => {
+  const browserErrors: string[] = []
+  page.on('pageerror', error => browserErrors.push(error.message))
+  page.on('console', message => {
+    if (message.type() === 'error') browserErrors.push(message.text())
+  })
+
+  await seedCircuit(page, DECODER_CIRCUIT)
+  const decoder = page.locator('.node[data-id="dec"]')
+  await expect(decoder.locator('.bit-label')).toHaveText([
+    'A2',
+    'A1',
+    'A0',
+    'Y0',
+    'Y1',
+    'Y2',
+    'Y3',
+    'Y4',
+    'Y5',
+    'Y6',
+    'Y7',
+  ])
+
+  await page.getByRole('button', { name: '运行', exact: true }).click()
+  const groups = decoder.locator(':scope > g')
+  await expect(groups).toHaveCount(11)
+  await expect(groups.nth(8).locator('.pin-dot')).toHaveClass(/live/)
+  await expect(groups.nth(7).locator('.pin-dot')).not.toHaveClass(/live/)
+
+  await page.locator('.node[data-id="a0"]').focus()
+  await page.keyboard.press('Enter')
+  await expect(groups.nth(7).locator('.pin-dot')).toHaveClass(/live/)
+  await expect(groups.nth(8).locator('.pin-dot')).not.toHaveClass(/live/)
+  expect(browserErrors).toEqual([])
+})
+
 test('language switch localizes the UI and persists', async ({ page }) => {
+  await seedCircuit(page, EIGHT_BIT_ADDER)
   await page.locator('.lang-switch').click()
 
   await expect(page.getByRole('button', { name: 'Run', exact: true })).toBeVisible()
   await expect(page.locator('.toolbar .tool[data-label="Inputs"]')).toHaveCount(1)
+  await expect(page.locator('.stage .wire-width')).toHaveText(['8-bit', '8-bit', '8-bit'])
   await expect(page).toHaveTitle('Linea · Digital Circuit Canvas')
   await expect(page.locator('html')).toHaveAttribute('lang', 'en')
 
@@ -978,6 +1088,7 @@ test('language switch localizes the UI and persists', async ({ page }) => {
 
   await page.locator('.lang-switch').click()
   await expect(page.getByRole('button', { name: '运行', exact: true })).toBeVisible()
+  await expect(page.locator('.stage .wire-width')).toHaveText(['8 位', '8 位', '8 位'])
   await expect(page).toHaveTitle('Linea · 数字电路画布')
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
 })
@@ -1043,6 +1154,123 @@ test('focused nodes activate with Enter and Space', async ({ page }) => {
   await expect(n1.locator('.selected-outline')).toHaveCount(0)
 })
 
+test('pins wire from the keyboard and Escape restores the source focus', async ({ page }) => {
+  await seedCircuit(page, KEYBOARD_WIRING_CIRCUIT)
+  const source = page.locator('.pin-hit[data-node-id="a"][data-port="out"]')
+  const secondSource = page.locator('.pin-hit[data-node-id="b"][data-port="out"]')
+  const firstTarget = page.locator('.pin-hit[data-node-id="lamp-a"][data-port="a"]')
+  const secondTarget = page.locator('.pin-hit[data-node-id="lamp-b"][data-port="a"]')
+  const status = page.getByRole('status')
+  const wires = page.locator('.stage .wire')
+
+  await expect(source).toHaveAttribute('aria-label', '输入开关 · OUT 输出')
+  await expect(firstTarget).toHaveAttribute('aria-label', '输出指示灯 · A 输入')
+  await source.focus()
+  await page.keyboard.press('Space')
+  await expect(status).toContainText('已选择 OUT 输出')
+  await page.keyboard.press('Tab')
+  await expect(status).toContainText('已选择 OUT 输出')
+  await firstTarget.focus()
+  await page.keyboard.press('Enter')
+  await expect(wires).toHaveCount(1)
+  await expect(status).toHaveText('')
+
+  await secondSource.focus()
+  await page.keyboard.press('Enter')
+  await secondTarget.focus()
+  await page.keyboard.press('Space')
+  await expect(wires).toHaveCount(2)
+
+  await source.focus()
+  await page.keyboard.press('Enter')
+  await expect(status).toContainText('已选择 OUT 输出')
+  await page.keyboard.press('Escape')
+  await expect(source).toBeFocused()
+  await expect(status).toHaveText('')
+  await expect(wires).toHaveCount(2)
+})
+
+test('invalid keyboard wiring announces the mismatch and marks the focused input', async ({ page }) => {
+  await seedCircuit(page, BUS_CIRCUIT)
+  const source = page.locator('.pin-hit[data-node-id="c"][data-port="out"]')
+  const target = page.locator('.pin-hit[data-node-id="gate"][data-port="a"]')
+  const status = page.getByRole('status')
+
+  await source.focus()
+  await page.keyboard.press('Space')
+  await target.focus()
+  await page.keyboard.press('Enter')
+
+  await expect(target).toHaveAttribute('aria-invalid', 'true')
+  await expect(target).toHaveAttribute('aria-describedby', 'keyboard-wiring-status')
+  await expect(status).toContainText('无法连接：位宽不匹配')
+  await expect(status).toContainText('按 Esc 取消')
+  await expect(page.locator('.stage .wire:not(.ghost)')).toHaveCount(0)
+
+  await page.keyboard.press('Escape')
+  await expect(source).toBeFocused()
+  await expect(target).not.toHaveAttribute('aria-invalid', 'true')
+  await expect(status).toHaveText('')
+})
+
+test('keyboard wiring yields to property editors when focus leaves pins', async ({ page }) => {
+  await seedCircuit(page, BUS_CIRCUIT)
+  const source = page.locator('.pin-hit[data-node-id="c"][data-port="out"]')
+  const status = page.getByRole('status')
+
+  await source.focus()
+  await page.keyboard.press('Space')
+  await expect(status).toContainText('已选择 OUT 输出')
+
+  await page.locator('.node[data-id="c"]').dblclick()
+  const value = page.locator('.props-panel').getByRole('textbox', { name: '数值' })
+  await value.focus()
+  await expect(status).toHaveText('')
+  await value.fill('5')
+  await expect(value).toHaveValue('5')
+  await value.press('ControlOrMeta+z')
+  await expect(value).toHaveValue('10')
+})
+
+test('pointer cancellation restores a dragged node without committing', async ({ page }) => {
+  const node = page.locator('.stage .node[data-id="a"]')
+  const transform = await node.getAttribute('transform')
+  const position = (value: string | null) => {
+    const match = value?.match(/translate\(([-\d.]+) ([-\d.]+)\)/)
+    if (!match) throw new Error('node transform missing')
+    return { x: Number(match[1]), y: Number(match[2]) }
+  }
+  const original = position(transform)
+  const storedPosition = () =>
+    page.evaluate(() => {
+      const text = localStorage.getItem('linea.circuit.v1')
+      if (!text) return null
+      const data = JSON.parse(text)
+      const saved = data.nodes.find((item: { id: string }) => item.id === 'a')
+      return saved ? { x: saved.x, y: saved.y } : null
+    })
+  const box = await node.boundingBox()
+  if (!box) throw new Error('switch missing')
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+
+  await node.click()
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 80, y + 40, { steps: 4 })
+  const moved = position(await node.getAttribute('transform'))
+  await expect.poll(storedPosition).toEqual(moved)
+  await page.locator('.scene').dispatchEvent('pointercancel', {
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+  })
+  await page.mouse.up()
+
+  await expect(node).toHaveAttribute('transform', transform ?? '')
+  await expect.poll(storedPosition).toEqual(original)
+})
+
 test('a tiny pointer movement clicks without moving the node', async ({ page }) => {
   const node = page.locator('.stage .node[data-id="a"]')
   const box = await node.boundingBox()
@@ -1065,10 +1293,11 @@ test('text nodes edit with Enter and keep the editor open during IME composition
   const editor = page.locator('.text-editor')
   await expect(editor).toBeVisible()
   await editor.fill('标注')
+  const textNode = page.locator('.stage .node').filter({ hasText: '标注' })
   await page.keyboard.press('Enter')
   await expect(editor).toBeHidden()
+  await expect(textNode).toBeFocused()
 
-  const textNode = page.locator('.stage .node').filter({ hasText: '标注' })
   await expect(textNode).toHaveCount(1)
   await textNode.focus()
   await page.keyboard.press('Enter')
@@ -1079,6 +1308,7 @@ test('text nodes edit with Enter and keep the editor open during IME composition
   await expect(editor).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(editor).toBeHidden()
+  await expect(textNode).toBeFocused()
   await expect(textNode).toHaveCount(1)
 })
 
@@ -1089,6 +1319,20 @@ test('a fresh visit starts with an empty canvas', async ({ page }) => {
   await expect(page.locator('.stage .node')).toHaveCount(0)
   await expect(page.locator('.stage .wire')).toHaveCount(0)
   await expect(page.locator('.topbar .zoom span')).toHaveText('100%')
+})
+
+const KEYBOARD_WIRING_CIRCUIT = JSON.stringify({
+  type: 'linea-circuit',
+  version: 1,
+  nodes: [
+    { id: 'a', type: 'switch', x: 60, y: 60, value: 1 },
+    { id: 'b', type: 'switch', x: 60, y: 180, value: 0 },
+    { id: 'lamp-a', type: 'lamp', x: 320, y: 60, value: 0 },
+    { id: 'lamp-b', type: 'lamp', x: 320, y: 180, value: 0 },
+  ],
+  wires: [],
+  groups: [],
+  folds: [],
 })
 
 const BUS_CIRCUIT = JSON.stringify({
@@ -1178,6 +1422,24 @@ const SLICED_BUS = JSON.stringify({
   folds: [],
 })
 
+const DECODER_CIRCUIT = JSON.stringify({
+  type: 'linea-circuit',
+  version: 2,
+  nodes: [
+    { id: 'a2', type: 'switch', x: 40, y: 80, value: 1 },
+    { id: 'a1', type: 'switch', x: 40, y: 180, value: 0 },
+    { id: 'a0', type: 'switch', x: 40, y: 280, value: 1 },
+    { id: 'dec', type: 'dec3to8', x: 280, y: 80, value: 0 },
+  ],
+  wires: [
+    { id: 'w-a2', from: { nodeId: 'a2', port: 'out' }, to: { nodeId: 'dec', port: 'a2' } },
+    { id: 'w-a1', from: { nodeId: 'a1', port: 'out' }, to: { nodeId: 'dec', port: 'a1' } },
+    { id: 'w-a0', from: { nodeId: 'a0', port: 'out' }, to: { nodeId: 'dec', port: 'a0' } },
+  ],
+  groups: [],
+  folds: [],
+})
+
 const BCD_DISPLAY = JSON.stringify({
   type: 'linea-circuit',
   version: 2,
@@ -1216,7 +1478,16 @@ const EIGHT_BIT_ADDER = JSON.stringify({
 })
 
 async function seedCircuit(page: Page, seed: string) {
-  await page.evaluate(value => localStorage.setItem('linea.circuit.v1', value), seed)
+  const token = crypto.randomUUID()
+  await page.addInitScript(({ token: pending, value }) => {
+    if (sessionStorage.getItem('linea-e2e-seed') !== pending) return
+    localStorage.setItem('linea.circuit.v1', value)
+    sessionStorage.removeItem('linea-e2e-seed')
+  }, { token, value: seed })
+  await page.evaluate(({ token: pending, value }) => {
+    sessionStorage.setItem('linea-e2e-seed', pending)
+    localStorage.setItem('linea.circuit.v1', value)
+  }, { token, value: seed })
   await page.reload()
 }
 
@@ -1266,6 +1537,7 @@ test('the properties panel changes bus width and prunes wires in one undo', asyn
   await expect(page.locator('.stage .wire')).toHaveCount(0)
   await expect(width).toHaveValue('4')
 
+  await width.blur()
   await page.keyboard.press('ControlOrMeta+z')
   await expect(page.locator('.stage .wire')).toHaveCount(1)
 
@@ -1411,11 +1683,16 @@ test('the properties panel edits slices and rejects invalid ones', async ({ page
   await rows.first().fill('0:2')
   await rows.first().press('Enter')
   await expect(panel.locator('.props-slice-error')).toHaveText('区间按高:低书写，如 [2:0]')
+  await expect(rows.first()).toHaveAttribute('aria-invalid', 'true')
+  await expect(rows.first()).toHaveAttribute('aria-describedby', 'props-slice-error')
+  await expect(panel.locator('#props-slice-error')).toHaveAttribute('role', 'alert')
   await expect(page.locator('.node[data-id="s"] .bit-label').first()).toHaveText('[2:0]')
 
   await rows.first().fill('2:0')
   await rows.first().press('Enter')
   await expect(panel.locator('.props-slice-error')).toHaveCount(0)
+  await expect(rows.first()).toHaveAttribute('aria-invalid', 'false')
+  await expect(rows.first()).not.toHaveAttribute('aria-describedby')
 
   await addPort.click()
   await expect(rows).toHaveCount(5)
@@ -1448,11 +1725,16 @@ test('the properties panel edits slices and rejects invalid ones', async ({ page
   await starts.first().fill('99')
   await starts.first().press('Enter')
   await expect(panel.locator('.props-slice-error')).toHaveText('起始位无效，或与其它输入重叠')
+  await expect(starts.first()).toHaveAttribute('aria-invalid', 'true')
+  await expect(starts.first()).toHaveAttribute('aria-describedby', 'props-start-error')
+  await expect(panel.locator('#props-start-error')).toHaveAttribute('role', 'alert')
   await expect(starts.first()).toHaveValue('3')
 
   await starts.first().fill('')
   await starts.first().press('Enter')
   await expect(panel.locator('.props-slice-error')).toHaveCount(0)
+  await expect(starts.first()).toHaveAttribute('aria-invalid', 'false')
+  await expect(starts.first()).not.toHaveAttribute('aria-describedby')
   await expect(page.locator('.node[data-id="m"] .bit-label').first()).toHaveText('[5:3]')
 
   await starts.nth(3).fill('6')
@@ -1636,6 +1918,9 @@ test('adds a constant from the bus flyout and edits its value', async ({ page })
 
 test('property inputs keep editor shortcuts local and ignore IME Enter', async ({ page }) => {
   await seedCircuit(page, BUS_CIRCUIT)
+  const switchControl = page.locator('.node[data-id="sw"]')
+  await switchControl.click()
+  await expect(switchControl.locator('.knob')).toHaveAttribute('cx', '30.5')
   const node = page.locator('.node[data-id="c"]')
   const nodeCount = await page.locator('.stage .node').count()
   await node.dblclick()
@@ -1643,6 +1928,8 @@ test('property inputs keep editor shortcuts local and ignore IME Enter', async (
   const panel = page.locator('.props-panel')
   const value = panel.getByRole('textbox', { name: '数值' })
   await value.fill('5')
+  await value.press('ControlOrMeta+z')
+  await expect(switchControl.locator('.knob')).toHaveAttribute('cx', '30.5')
   await value.press('ControlOrMeta+a')
   await value.press('ControlOrMeta+x')
   await expect(page.locator('.stage .node')).toHaveCount(nodeCount)

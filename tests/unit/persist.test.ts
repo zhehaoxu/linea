@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  STORAGE_BACKUP_KEY,
   STORAGE_KEY,
   loadStoredCircuit,
   parseCircuit,
@@ -31,6 +32,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -109,6 +111,26 @@ describe('circuit serialization', () => {
     expect(parsed.folds).toEqual([])
   })
 
+  it('round-trips decoder nodes and their input/output wires', () => {
+    const decoderNodes: CircuitNode[] = [
+      { id: 'a2', type: 'switch', x: 0, y: 0, value: 1 },
+      { id: 'a1', type: 'switch', x: 0, y: 40, value: 0 },
+      { id: 'a0', type: 'switch', x: 0, y: 80, value: 1 },
+      { id: 'dec', type: 'dec3to8', x: 160, y: 0, value: 0 },
+      { id: 'lamp', type: 'lamp', x: 320, y: 80, value: 0 },
+    ]
+    const decoderWires: Wire[] = [
+      { id: 'w-a2', from: { nodeId: 'a2', port: 'out' }, to: { nodeId: 'dec', port: 'a2' } },
+      { id: 'w-a1', from: { nodeId: 'a1', port: 'out' }, to: { nodeId: 'dec', port: 'a1' } },
+      { id: 'w-a0', from: { nodeId: 'a0', port: 'out' }, to: { nodeId: 'dec', port: 'a0' } },
+      { id: 'w-y5', from: { nodeId: 'dec', port: 'y5' }, to: { nodeId: 'lamp', port: 'a' } },
+    ]
+
+    const parsed = parseCircuit(serializeCircuit(decoderNodes, decoderWires, [], []))
+
+    expect(parsed).toEqual({ nodes: decoderNodes, wires: decoderWires, groups: [], folds: [] })
+  })
+
   it('rejects duplicate input connections', () => {
     const text = JSON.stringify({
       nodes: [
@@ -180,12 +202,55 @@ describe('local storage persistence', () => {
     expect(loadStoredCircuit()).toEqual({ nodes, wires, groups, folds })
   })
 
-  it('ignores corrupt stored data', () => {
-    localStorage.setItem(STORAGE_KEY, '{not json')
-    expect(loadStoredCircuit()).toBeNull()
+  it('backs up corrupt stored data before returning an empty circuit', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const corrupt = '{not json'
+    localStorage.setItem(STORAGE_KEY, corrupt)
 
-    localStorage.setItem(STORAGE_KEY, '{"nodes":[],"wires":[],"groups":"bad"}')
     expect(loadStoredCircuit()).toBeNull()
+    expect(localStorage.getItem(STORAGE_BACKUP_KEY)).toBe(corrupt)
+    expect(warn).toHaveBeenCalledOnce()
+  })
+
+  it('reports storage write failures without throwing', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new Error('quota exceeded')
+    })
+
+    expect(saveStoredCircuit(nodes, wires, groups, folds)).toBe(false)
+    expect(warn).toHaveBeenCalledOnce()
+  })
+
+  it('rejects IDs that can alias signal keys or fixed ports', () => {
+    expect(() => parseCircuit(JSON.stringify({
+      nodes: [{ id: 'a:b', type: 'switch', x: 0, y: 0, value: 0 }],
+      wires: [],
+    }))).toThrow('invalid node')
+
+    expect(() => parseCircuit(JSON.stringify({
+      nodes: [{
+        id: 'split',
+        type: 'split',
+        x: 0,
+        y: 0,
+        value: 0,
+        params: { width: 1, slices: [{ id: 'in', text: '0' }] },
+      }],
+      wires: [],
+    }))).toThrow('invalid slices')
+
+    expect(() => parseCircuit(JSON.stringify({
+      nodes: [{
+        id: 'merge',
+        type: 'merge',
+        x: 0,
+        y: 0,
+        value: 0,
+        params: { width: 1, inputs: [{ id: 'out', width: 1 }] },
+      }],
+      wires: [],
+    }))).toThrow('invalid inputs')
   })
 })
 

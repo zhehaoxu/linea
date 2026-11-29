@@ -99,6 +99,7 @@ defineExpose({ close, focusTemplate })
     :aria-busy="loading"
     @cancel="onCancel"
     @click="onDialogClick"
+    @keydown.stop
   >
     <div class="gallery-head">
       <div>
@@ -281,7 +282,7 @@ defineExpose({ close, focusTemplate })
 }
 
 .gallery-card-action.error {
-  color: var(--signal);
+  color: var(--error);
 }
 
 .gallery-status {

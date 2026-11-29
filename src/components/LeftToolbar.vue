@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import NodeGlyph from './NodeGlyph.vue'
 import TemplateGallery from './TemplateGallery.vue'
 import { circuit } from '../circuit/store'
@@ -44,6 +44,9 @@ const CATEGORIES: Category[] = [
       { type: 'nand', labelKey: 'node.nand' },
       { type: 'nor', labelKey: 'node.nor' },
       { type: 'xnor', labelKey: 'node.xnor' },
+      { type: 'mux', labelKey: 'node.mux' },
+      { type: 'dec2to4', labelKey: 'node.dec2to4' },
+      { type: 'dec3to8', labelKey: 'node.dec3to8' },
     ],
   },
   {
@@ -70,7 +73,12 @@ const CATEGORIES: Category[] = [
     key: 'sequential',
     labelKey: 'category.sequential',
     icon: 'dff',
-    items: [{ type: 'dff', labelKey: 'node.dff' }],
+    items: [
+      { type: 'dff', labelKey: 'node.dff' },
+      { type: 'jkff', labelKey: 'node.jkff' },
+      { type: 'tff', labelKey: 'node.tff' },
+      { type: 'srlatch', labelKey: 'node.srlatch' },
+    ],
   },
 ]
 
@@ -93,7 +101,8 @@ const pinned = reactive<Record<FlyoutKey, boolean>>({
 })
 const pos = reactive({ left: 0, top: 16 })
 const templates = ref<CircuitTemplate[]>([])
-const templatesLoading = ref(true)
+const templatesRequested = ref(false)
+const templatesLoading = ref(false)
 const templatesError = ref(false)
 const galleryOpen = ref(false)
 const gallery = ref<InstanceType<typeof TemplateGallery> | null>(null)
@@ -115,6 +124,10 @@ const flyoutTitle = computed(() => {
 })
 const pinOn = computed(() => (openKey.value ? pinned[openKey.value] : false))
 
+watch([openKey, templates, templatesLoading, templatesError], () => {
+  void nextTick(alignFlyout)
+})
+
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 
 async function toggleFlyout(key: FlyoutKey, ev: MouseEvent) {
@@ -124,6 +137,7 @@ async function toggleFlyout(key: FlyoutKey, ev: MouseEvent) {
   }
   triggerEl.value = ev.currentTarget as HTMLButtonElement
   anchorRect = triggerEl.value.getBoundingClientRect()
+  if (key === 'templates' && !templatesRequested.value) void reloadTemplates()
   openKey.value = key
   await nextTick()
   alignFlyout()
@@ -157,6 +171,7 @@ function togglePin() {
 }
 
 async function reloadTemplates() {
+  templatesRequested.value = true
   catalogController?.abort()
   const controller = new AbortController()
   catalogController = controller
@@ -335,7 +350,6 @@ function onResize() {
 }
 
 onMounted(() => {
-  void reloadTemplates()
   window.addEventListener('pointerdown', onOutsidePointerDown, true)
   window.addEventListener('keydown', onKey, true)
   window.addEventListener('resize', onResize)
@@ -605,6 +619,8 @@ onBeforeUnmount(() => {
   position: fixed;
   z-index: 8;
   width: 152px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
   padding: 5px 5px 7px;
   background: var(--panel);
   border: 1px solid var(--line);
@@ -668,7 +684,7 @@ onBeforeUnmount(() => {
 }
 
 .template-action.error {
-  color: var(--signal);
+  color: var(--error);
 }
 
 .template-note {

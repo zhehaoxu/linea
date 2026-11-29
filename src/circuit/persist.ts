@@ -12,7 +12,7 @@ import {
   normalizeRadix,
   portsMatch,
 } from './specs'
-import { MAX_PORTS, ascendingSlices, defaultSlices, findSliceError, normalizeSliceText, parseSliceText } from './slices'
+import { MAX_PORTS, ascendingSlices, defaultSlices, findSliceError, isValidPortId, normalizeSliceText, parseSliceText } from './slices'
 
 export interface CircuitData {
   nodes: CircuitNode[]
@@ -22,6 +22,7 @@ export interface CircuitData {
 }
 
 export const STORAGE_KEY = 'linea.circuit.v1'
+export const STORAGE_BACKUP_KEY = 'linea.circuit.backup.v1'
 export const SCHEMA_VERSION = 2
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -60,7 +61,13 @@ function parseMergeInputs(raw: unknown, legacySlices: unknown): MergeInput[] {
     const inputs: MergeInput[] = []
     const ids = new Set<string>()
     for (const entry of raw) {
-      if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id.trim() || ids.has(entry.id)) {
+      if (
+        !isRecord(entry) ||
+        typeof entry.id !== 'string' ||
+        !entry.id.trim() ||
+        !isValidPortId(entry.id, 'merge') ||
+        ids.has(entry.id)
+      ) {
         throw new Error('invalid inputs')
       }
       const width = entry.width
@@ -109,7 +116,13 @@ function parseMergeInputs(raw: unknown, legacySlices: unknown): MergeInput[] {
 }
 
 function readEnd(value: unknown): { nodeId: string; port: string } {
-  if (!isRecord(value) || typeof value.nodeId !== 'string' || typeof value.port !== 'string') {
+  if (
+    !isRecord(value) ||
+    typeof value.nodeId !== 'string' ||
+    typeof value.port !== 'string' ||
+    value.nodeId.includes(':') ||
+    value.port.includes(':')
+  ) {
     throw new Error('invalid wire end')
   }
   return { nodeId: value.nodeId, port: value.port }
@@ -139,7 +152,7 @@ function parseNodes(rawNodes: unknown, legacyOrder: boolean): CircuitNode[] {
   const nodes: CircuitNode[] = []
   const nodeIds = new Set<string>()
   for (const item of rawNodes as unknown[]) {
-    if (!isRecord(item) || typeof item.id !== 'string' || !item.id) {
+    if (!isRecord(item) || typeof item.id !== 'string' || !item.id || item.id.includes(':')) {
       throw new Error('invalid node')
     }
     if (nodeIds.has(item.id)) throw new Error('duplicate node id')
@@ -373,11 +386,23 @@ export function parseCircuit(text: string): CircuitData {
 }
 
 export function loadStoredCircuit(): CircuitData | null {
+  let text: string | null
   try {
-    const text = localStorage.getItem(STORAGE_KEY)
-    if (!text) return null
+    text = localStorage.getItem(STORAGE_KEY)
+  } catch (error) {
+    console.warn('Linea could not access local storage.', error)
+    return null
+  }
+  if (!text) return null
+  try {
     return parseCircuit(text)
-  } catch {
+  } catch (error) {
+    try {
+      localStorage.setItem(STORAGE_BACKUP_KEY, text)
+    } catch {
+      // 备份失败时保留原始存储内容，避免二次写入造成数据损失。
+    }
+    console.warn('Linea could not parse the saved circuit; the original text was backed up.', error)
     return null
   }
 }
@@ -387,10 +412,12 @@ export function saveStoredCircuit(
   wires: Wire[],
   groups: CircuitGroup[],
   folds: CircuitFold[],
-) {
+): boolean {
   try {
     localStorage.setItem(STORAGE_KEY, serializeCircuit(nodes, wires, groups, folds))
-  } catch {
-    // 存储不可用时静默跳过
+    return true
+  } catch (error) {
+    console.warn('Linea could not save the circuit to local storage.', error)
+    return false
   }
 }

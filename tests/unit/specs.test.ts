@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { nodeSpec } from '../../src/circuit/specs'
+import { nodeSpec, portWidth } from '../../src/circuit/specs'
 import type { CircuitNode, MergeInput, NodeSlice } from '../../src/types'
 
 function splitNode(slices: NodeSlice[]): CircuitNode {
@@ -23,6 +23,39 @@ function mergeNode(inputs: MergeInput[]): CircuitNode {
     params: { width: 6, inputs },
   }
 }
+
+describe('decoder port presentation', () => {
+  it('labels 2-to-4 inputs MSB-first and outputs in numeric order', () => {
+    const node: CircuitNode = { id: 'dec', type: 'dec2to4', x: 0, y: 0, value: 0 }
+
+    expect(nodeSpec(node).ins.map(port => [port.id, port.label, portWidth(node, port.id)])).toEqual([
+      ['a1', 'A1', 1],
+      ['a0', 'A0', 1],
+    ])
+    expect(nodeSpec(node).outs.map(port => [port.id, port.label, portWidth(node, port.id)])).toEqual([
+      ['y0', 'Y0', 1],
+      ['y1', 'Y1', 1],
+      ['y2', 'Y2', 1],
+      ['y3', 'Y3', 1],
+    ])
+  })
+
+  it('labels 3-to-8 inputs MSB-first and exposes eight outputs', () => {
+    const node: CircuitNode = { id: 'dec', type: 'dec3to8', x: 0, y: 0, value: 0 }
+
+    expect(nodeSpec(node).ins.map(port => port.id)).toEqual(['a2', 'a1', 'a0'])
+    expect(nodeSpec(node).outs.map(port => port.id)).toEqual([
+      'y0',
+      'y1',
+      'y2',
+      'y3',
+      'y4',
+      'y5',
+      'y6',
+      'y7',
+    ])
+  })
+})
 
 describe('parametric port presentation', () => {
   it('orders splitter ports by highest bit without changing their IDs', () => {
