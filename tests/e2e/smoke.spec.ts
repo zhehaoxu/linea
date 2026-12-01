@@ -263,6 +263,8 @@ test('context menu groups and ungroups with the keyboard', async ({ page }) => {
   await expect(groupItem).toBeFocused()
 
   await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('menuitem', { name: '封装为模块' })).toBeFocused()
+  await page.keyboard.press('ArrowDown')
   await expect(page.getByRole('menuitem', { name: '对齐', exact: true })).toBeFocused()
   await page.keyboard.press('ArrowDown')
   const foldItem = page.getByRole('menuitem', { name: /^折叠/ })
@@ -312,6 +314,8 @@ test('context menu aligns selected nodes from the keyboard', async ({ page }) =>
   await source.click({ button: 'right' })
   await expect(page.getByRole('menuitem', { name: '组合' })).toBeFocused()
   await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('menuitem', { name: '封装为模块' })).toBeFocused()
+  await page.keyboard.press('ArrowDown')
   await expect(alignItem).toBeFocused()
 
   await page.keyboard.press('ArrowRight')
@@ -334,6 +338,123 @@ test('context menu aligns selected nodes from the keyboard', async ({ page }) =>
 
   await page.keyboard.press('ControlOrMeta+z')
   await expect(xor).toHaveAttribute('transform', 'translate(300 40)')
+})
+
+test('encapsulates a circuit as a module, edits its body and reloads it', async ({ page }) => {
+  const nodes = page.locator('.stage .node')
+  const xor = nodes.filter({ has: page.locator('.gate-body') }).and(page.locator('[data-id="xor"]'))
+  const and = page.locator('.stage .node[data-id="and"]')
+
+  await xor.click()
+  await and.click({ modifiers: ['Shift'] })
+  await expect(page.locator('.stage .node .selected-outline')).toHaveCount(2)
+  await xor.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '封装为模块', exact: true }).click()
+
+  const dialog = page.getByRole('dialog', { name: '封装为模块' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('heading', { name: '封装预览', exact: true })).toBeVisible()
+  await expect(dialog).toContainText('2 个器件 · 0 条内部连线 · 6 条边界连线')
+  await expect(dialog.getByRole('heading', { name: '输入端口 · 2', exact: true })).toBeVisible()
+  await expect(dialog.getByRole('heading', { name: '输出端口 · 2', exact: true })).toBeVisible()
+  await page.locator('#module-name').fill('加法核心')
+  for (const [portId, name] of [['in0', 'A_ENC'], ['in1', 'B_ENC'], ['out0', 'SUM_ENC'], ['out1', 'CARRY_ENC']]) {
+    await dialog.getByRole('textbox', {
+      name: `${portId.startsWith('in') ? '输入' : '输出'}端口 ${portId} 名称`,
+      exact: true,
+    }).fill(name)
+  }
+  await page.getByRole('button', { name: '创建模块', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.locator('.stage .module-body')).toHaveCount(1)
+  await expect(page.locator('.stage .module-pin-label')).toHaveText(['A_ENC', 'B_ENC', 'SUM_ENC', 'CARRY_ENC'])
+  await expect(nodes).toHaveCount(9)
+
+  await expect
+    .poll(async () => {
+      const saved = JSON.parse(await page.evaluate(() => localStorage.getItem('linea.circuit.v1') ?? '{}'))
+      return saved.modules?.[0]?.name
+    })
+    .toBe('加法核心')
+  const saved = JSON.parse(await page.evaluate(() => localStorage.getItem('linea.circuit.v1') ?? '{}'))
+  expect(saved.wires).toHaveLength(4)
+  expect(saved.modules[0].body.nodes).toHaveLength(2)
+  expect(saved.modules[0].body.wires).toHaveLength(0)
+  expect(saved.modules[0].ports.map((port: { id: string }) => port.id).sort()).toEqual([
+    'in0',
+    'in1',
+    'out0',
+    'out1',
+  ])
+  expect(saved.modules[0].ports.map((port: { name: string }) => port.name)).toEqual([
+    'A_ENC',
+    'B_ENC',
+    'SUM_ENC',
+    'CARRY_ENC',
+  ])
+
+  const moduleNode = page.locator('.stage .node').filter({ has: page.locator('.module-body') })
+  await moduleNode.click()
+  await page.getByRole('button', { name: '展开属性面板' }).click()
+  await expect(page.getByRole('heading', { name: '输入端口', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '输出端口', exact: true })).toBeVisible()
+  const moduleNameInput = page.getByRole('textbox', { name: '模块名称', exact: true })
+  await moduleNameInput.fill('AdderCore')
+  await moduleNameInput.press('Enter')
+  await expect(moduleNode.locator('.module-name')).toHaveText('AdderCore')
+  for (const [portId, name] of [['in0', 'A_IN'], ['in1', 'B_IN'], ['out0', 'SUM'], ['out1', 'CARRY']]) {
+    const input = page.getByRole('textbox', {
+      name: `${portId.startsWith('in') ? '输入' : '输出'}端口 ${portId} 名称`,
+      exact: true,
+    })
+    await input.fill(name)
+    await input.press('Enter')
+  }
+  await expect(moduleNode.locator('.module-pin-label')).toHaveText(['A_IN', 'B_IN', 'SUM', 'CARRY'])
+  await page.getByRole('button', { name: '收起属性面板' }).click()
+
+  await moduleNode.dblclick()
+  await expect(page.getByRole('button', { name: '返回顶层', exact: true })).toBeVisible()
+  await expect(nodes).toHaveCount(2)
+  await expect(page.locator('.stage .node[data-id="xor"]')).toBeVisible()
+  await expect(page.locator('.stage .node[data-id="and"]')).toBeVisible()
+  await expect(page.getByRole('button', { name: '模块', exact: true })).toHaveCount(0)
+  await page.locator('.stage .node[data-id="xor"]').click()
+  await page.getByRole('button', { name: '展开属性面板' }).click()
+  await expect(page.locator('.props-empty')).toContainText('模块边界器件不可删除或修改端口')
+
+  await page.getByRole('button', { name: '返回顶层', exact: true }).click()
+  await expect(page.locator('.stage .module-body')).toHaveCount(1)
+  await expect(nodes).toHaveCount(9)
+  await expect(page.getByRole('button', { name: '模块', exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: '模块', exact: true }).click()
+  await page.locator('#toolbar-flyout .module-add').filter({ hasText: 'AdderCore' }).click()
+  await expect(page.locator('.stage .module-body')).toHaveCount(2)
+  await expect(nodes).toHaveCount(10)
+  await expect(page.locator('.stage .module-name')).toHaveText(['AdderCore', 'AdderCore'])
+
+  await expect
+    .poll(async () => {
+      const saved = JSON.parse(await page.evaluate(() => localStorage.getItem('linea.circuit.v1') ?? '{}'))
+      return saved.modules?.[0]?.ports?.map((port: { name: string }) => port.name)
+    })
+    .toEqual(['A_IN', 'B_IN', 'SUM', 'CARRY'])
+  await page.reload()
+  await expect(page.locator('.stage .module-body')).toHaveCount(2)
+  await expect(nodes).toHaveCount(10)
+  await expect(page.locator('.stage .module-name')).toHaveText(['AdderCore', 'AdderCore'])
+  await expect(page.locator('.stage .module-pin-label')).toHaveText([
+    'A_IN', 'B_IN', 'SUM', 'CARRY',
+    'A_IN', 'B_IN', 'SUM', 'CARRY',
+  ])
+
+  await page.getByRole('button', { name: '模块', exact: true }).click()
+  const flyout = page.locator('#toolbar-flyout')
+  await expect(flyout.locator('.module-add')).toHaveCount(1)
+  await expect(flyout.locator('.module-add')).toContainText('AdderCore')
+  await expect(flyout.locator('.module-actions')).toHaveCount(0)
+  await expect(flyout).not.toContainText('2 个实例')
 })
 
 test('group selection: click selects the group only while its frame is hidden', async ({ page }) => {
@@ -773,7 +894,7 @@ test('context menu cuts, copies, pastes, and deletes', async ({ page }) => {
   await nodes.first().click()
   await nodes.first().click({ button: 'right' })
   await expect(menu).toBeVisible()
-  await expect(page.getByRole('menuitem')).toHaveCount(10)
+  await expect(page.getByRole('menuitem')).toHaveCount(12)
   await expect(page.getByRole('menuitem', { name: '组合', exact: true })).toBeDisabled()
   await expect(page.getByRole('menuitem', { name: '解组', exact: true })).toBeDisabled()
   await expect(page.getByRole('menuitem', { name: '对齐', exact: true })).toBeDisabled()
@@ -825,7 +946,7 @@ test('wire context menu deletes the clicked wire and closes on outside click', a
 
   await page.mouse.click(point.x, point.y, { button: 'right' })
   await expect(menu).toBeVisible()
-  await expect(items).toHaveCount(10)
+  await expect(items).toHaveCount(12)
   const deleteWire = page.getByRole('menuitem', { name: '删除连线' })
   await expect(deleteWire).toBeEnabled()
   await expect(deleteWire).toBeFocused()
@@ -860,7 +981,7 @@ test('canvas context menu keeps every action visible and disables the unavailabl
 
   await page.mouse.click(1100, 760, { button: 'right' })
   await expect(menu).toBeVisible()
-  await expect(items).toHaveCount(10)
+  await expect(items).toHaveCount(12)
   for (const item of await items.all()) {
     await expect(item).toBeDisabled()
   }

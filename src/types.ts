@@ -22,8 +22,9 @@ export type NodeType =
   | 'split'
   | 'merge'
   | 'const'
+  | 'module'
 
-export type BasicNodeType = Exclude<NodeType, 'text'>
+export type BasicNodeType = Exclude<NodeType, 'text' | 'module'>
 
 export type Tool = 'select' | 'pan'
 
@@ -68,6 +69,7 @@ export interface CircuitNode {
   freq?: number
   text?: string
   params?: NodeParams
+  moduleId?: string
 }
 
 export interface WireEnd {
@@ -91,6 +93,38 @@ export interface CircuitFold {
   nodes: string[]
   collapsed?: boolean
   label?: string
+}
+
+export interface ModuleInputPort {
+  id: string
+  name: string
+  dir: 'in'
+  width: number
+  targets: WireEnd[]
+}
+
+export interface ModuleOutputPort {
+  id: string
+  name: string
+  dir: 'out'
+  width: number
+  source: WireEnd
+}
+
+export type ModulePort = ModuleInputPort | ModuleOutputPort
+
+export interface ModuleBody {
+  nodes: CircuitNode[]
+  wires: Wire[]
+  groups: CircuitGroup[]
+  folds: CircuitFold[]
+}
+
+export interface ModuleDefinition {
+  id: string
+  name: string
+  ports: ModulePort[]
+  body: ModuleBody
 }
 
 export interface Selection {

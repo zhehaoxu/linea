@@ -1,4 +1,4 @@
-import type { CircuitNode, ConstRadix, DisplayInputMode, MergeInput, NodeSlice, NodeType, Vec } from '../types'
+import type { CircuitNode, ConstRadix, DisplayInputMode, MergeInput, ModuleDefinition, NodeSlice, NodeType, Vec } from '../types'
 import { defaultSlices, parseSliceText, sliceLabel } from './slices'
 
 export interface Port {
@@ -14,6 +14,7 @@ export interface NodeSpec {
   height: number
   ins: Port[]
   outs: Port[]
+  name?: string
 }
 
 const TWO_INPUTS: Port[] = [
@@ -145,6 +146,7 @@ export const NODE_SPECS: Record<NodeType, NodeSpec> = {
     ],
   },
   const: { width: 56, height: 34, ins: [], outs: [{ id: 'out', x: 66, y: 17, width: 4 }] },
+  module: { width: 128, height: 56, ins: [], outs: [] },
   split: {
     width: 52,
     height: 72,
@@ -336,8 +338,34 @@ export function nodeSlices(node: CircuitNode): NodeSlice[] {
   return [...resolved].sort((a, b) => highestBit(b) - highestBit(a))
 }
 
-export function nodeSpec(node: CircuitNode): NodeSpec {
+export function nodeSpec(node: CircuitNode, modules: ModuleDefinition[] = []): NodeSpec {
   const base = NODE_SPECS[node.type]
+  if (node.type === 'module') {
+    const definition = modules.find(item => item.id === node.moduleId)
+    if (!definition) return base
+    const inputs = definition.ports.filter(port => port.dir === 'in')
+    const outputs = definition.ports.filter(port => port.dir === 'out')
+    const height = Math.max(56, Math.max(inputs.length, outputs.length) * 20 + 16)
+    return {
+      width: base.width,
+      height,
+      name: definition.name,
+      ins: inputs.map((port, index) => ({
+        id: port.id,
+        x: -10,
+        y: 18 + index * 20,
+        label: port.name,
+        width: port.width,
+      })),
+      outs: outputs.map((port, index) => ({
+        id: port.id,
+        x: base.width + 10,
+        y: 18 + index * 20,
+        label: port.name,
+        width: port.width,
+      })),
+    }
+  }
   if (node.type === 'display') {
     return displayInputMode(node) === 'bus'
       ? {
@@ -428,14 +456,20 @@ export function nodeSpec(node: CircuitNode): NodeSpec {
   }
 }
 
-export function portWidth(node: CircuitNode, portId: string): number {
-  const spec = nodeSpec(node)
+export function portWidth(node: CircuitNode, portId: string, modules: ModuleDefinition[] = []): number {
+  const spec = nodeSpec(node, modules)
   const port = [...spec.outs, ...spec.ins].find(item => item.id === portId)
   return port?.width ?? 1
 }
 
-export function portsMatch(fromNode: CircuitNode, fromPort: string, toNode: CircuitNode, toPort: string): boolean {
-  return portWidth(fromNode, fromPort) === portWidth(toNode, toPort)
+export function portsMatch(
+  fromNode: CircuitNode,
+  fromPort: string,
+  toNode: CircuitNode,
+  toPort: string,
+  modules: ModuleDefinition[] = [],
+): boolean {
+  return portWidth(fromNode, fromPort, modules) === portWidth(toNode, toPort, modules)
 }
 
 let measureContext: CanvasRenderingContext2D | null | undefined
@@ -483,9 +517,13 @@ export function textMetrics(text: string) {
   return { lines, width: size.width, height: size.height }
 }
 
-export function portPointOf(node: CircuitNode | undefined, port: string): Vec | null {
+export function portPointOf(
+  node: CircuitNode | undefined,
+  port: string,
+  modules: ModuleDefinition[] = [],
+): Vec | null {
   if (!node) return null
-  const spec = nodeSpec(node)
+  const spec = nodeSpec(node, modules)
   const point = [...spec.outs, ...spec.ins].find(item => item.id === port)
   if (!point) return null
   return { x: node.x + point.x, y: node.y + point.y }
@@ -501,12 +539,15 @@ export function frameFromSpec(
   return { x: node.x + left, y: node.y - 8, w: right - left, h: spec.height + 16 }
 }
 
-export function nodeFrame(node: CircuitNode): { x: number; y: number; w: number; h: number } {
+export function nodeFrame(
+  node: CircuitNode,
+  modules: ModuleDefinition[] = [],
+): { x: number; y: number; w: number; h: number } {
   if (node.type === 'text') {
     const metrics = textMetrics(node.text ?? '')
     return { x: node.x - 8, y: node.y - 5, w: metrics.width + 14, h: metrics.height + 10 }
   }
-  return frameFromSpec(node, nodeSpec(node))
+  return frameFromSpec(node, nodeSpec(node, modules))
 }
 
 export function wirePath(a: Vec, b: Vec): string {

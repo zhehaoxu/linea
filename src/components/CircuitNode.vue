@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { CircuitNode, NodeType, Signal, Vec } from '../types'
+import type { CircuitNode, ModuleDefinition, NodeType, Signal, Vec } from '../types'
 import { frameFromSpec, nodeSpec, textMetrics, constRadix, formatConstValue, displayInputMode } from '../circuit/specs'
 import { nodeLabel, t } from '../i18n'
 
 const props = defineProps<{
   node: CircuitNode
+  modules: ModuleDefinition[]
   selected: boolean
   connectedIns: string[]
   connectedOuts: string[]
@@ -29,7 +30,7 @@ const emit = defineEmits<{
 
 type GateType = Exclude<
   NodeType,
-  'switch' | 'clock' | 'lamp' | 'display' | 'dff' | 'jkff' | 'tff' | 'srlatch' | 'mux' | 'dec2to4' | 'dec3to8' | 'text' | 'adder' | 'split' | 'merge' | 'const'
+  'switch' | 'clock' | 'lamp' | 'display' | 'dff' | 'jkff' | 'tff' | 'srlatch' | 'mux' | 'dec2to4' | 'dec3to8' | 'text' | 'adder' | 'split' | 'merge' | 'const' | 'module'
 >
 
 interface GateArt {
@@ -88,7 +89,7 @@ function gateArt(type: NodeType): GateArt | null {
   return ART[type]
 }
 
-const spec = computed(() => nodeSpec(props.node))
+const spec = computed(() => nodeSpec(props.node, props.modules))
 const art = computed(() => gateArt(props.node.type))
 const constValue = computed(() =>
   formatConstValue(props.node.params?.value ?? '0', constRadix(props.node)),
@@ -173,7 +174,7 @@ const frame = computed(() => {
     role="group"
     tabindex="0"
     @pointerdown="emit('bodydown', { id: node.id, event: $event })"
-    @dblclick.stop="node.type === 'text' && emit('edit', node.id)"
+    @dblclick.stop="(node.type === 'text' || node.type === 'module') && emit('edit', node.id)"
     @contextmenu.stop.prevent="emit('menu', { id: node.id, event: $event })"
   >
     <rect class="hit" :x="frame.x" :y="frame.y" :width="frame.w" :height="frame.h" rx="12" />
@@ -362,6 +363,38 @@ const frame = computed(() => {
           :class="[`seg-${key}`, { on: display.on.has(key), warn: display.over && key === 'g' }]"
         />
       </g>
+    </template>
+
+    <template v-else-if="node.type === 'module'">
+      <path v-for="port in spec.ins" :key="`stub-${port.id}`" class="stub" :d="`M-10 ${port.y}H0`" />
+      <path v-for="port in spec.outs" :key="`ostub-${port.id}`" class="stub" :d="`M${spec.width} ${port.y}H${spec.width + 10}`" />
+      <rect
+        class="gate-body module-body"
+        :class="{ live: running && anyOutLive }"
+        x="0"
+        y="0"
+        :width="spec.width"
+        :height="spec.height"
+        rx="10"
+      />
+      <text class="module-name" x="64" :y="spec.height / 2" text-anchor="middle" dominant-baseline="central">
+        {{ spec.name ?? 'Module' }}
+      </text>
+      <text
+        v-for="port in spec.ins"
+        :key="`in-label-${port.id}`"
+        class="bit-label module-pin-label"
+        x="7"
+        :y="port.y + 3.2"
+      >{{ port.label }}</text>
+      <text
+        v-for="port in spec.outs"
+        :key="`out-label-${port.id}`"
+        class="bit-label module-pin-label"
+        x="121"
+        :y="port.y + 3.2"
+        text-anchor="end"
+      >{{ port.label }}</text>
     </template>
 
     <template v-else-if="node.type === 'adder'">
@@ -572,6 +605,27 @@ const frame = computed(() => {
 
 .gate-body.live {
   fill: var(--signal-soft);
+}
+
+.module-body {
+  fill: #f7f8fc;
+  stroke: #6f78a8;
+  stroke-dasharray: 5 3;
+}
+
+.module-body.live {
+  fill: var(--signal-soft);
+}
+
+.module-name {
+  font-size: 12px;
+  font-weight: 600;
+  fill: var(--ink);
+  user-select: none;
+}
+
+.module-pin-label {
+  fill: #6f78a8;
 }
 
 .stub {

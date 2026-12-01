@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import NodeGlyph from './NodeGlyph.vue'
 import TemplateGallery from './TemplateGallery.vue'
-import { circuit } from '../circuit/store'
+import { circuit, isModuleScope } from '../circuit/store'
 import {
   loadTemplateCatalog,
   loadTemplateData,
@@ -12,7 +12,7 @@ import {
 import { i18n, t, type MessageKey } from '../i18n'
 import type { BasicNodeType, NodeType, Vec } from '../types'
 
-type CategoryKey = 'input' | 'gates' | 'bus' | 'output' | 'sequential'
+type CategoryKey = 'input' | 'gates' | 'bus' | 'output' | 'sequential' | 'modules'
 type FlyoutKey = CategoryKey | 'templates'
 
 interface Category {
@@ -80,10 +80,17 @@ const CATEGORIES: Category[] = [
       { type: 'srlatch', labelKey: 'node.srlatch' },
     ],
   },
+  {
+    key: 'modules',
+    labelKey: 'category.modules',
+    icon: 'module',
+    items: [],
+  },
 ]
 
 const emit = defineEmits<{
   (e: 'drop', type: BasicNodeType, point: Vec | null): void
+  (e: 'add-module', moduleId: string): void
   (e: 'load-template', template: LoadedCircuitTemplate): void
 }>()
 
@@ -97,6 +104,7 @@ const pinned = reactive<Record<FlyoutKey, boolean>>({
   bus: false,
   output: false,
   sequential: false,
+  modules: false,
   templates: false,
 })
 const pos = reactive({ left: 0, top: 16 })
@@ -268,6 +276,11 @@ function chooseTool(tool: 'select' | 'pan') {
   closeFlyout()
 }
 
+function addModule(moduleId: string, ev: MouseEvent) {
+  emit('add-module', moduleId)
+  if (openKey.value === 'modules' && !pinned.modules) closeFlyout(ev.detail === 0)
+}
+
 interface PickState {
   flyout: FlyoutKey
   type: BasicNodeType
@@ -396,7 +409,7 @@ onBeforeUnmount(() => {
     </button>
     <div class="sep" />
     <button
-      v-for="item in CATEGORIES"
+      v-for="item in CATEGORIES.filter(item => item.key !== 'modules' || !isModuleScope())"
       :key="item.key"
       class="tool"
       :data-label="t(item.labelKey)"
@@ -435,7 +448,7 @@ onBeforeUnmount(() => {
       class="flyout"
       role="group"
       aria-labelledby="toolbar-flyout-title"
-      :class="{ templates: openKey === 'templates' }"
+      :class="{ templates: openKey === 'templates', modules: openKey === 'modules' }"
       :style="{ left: `${pos.left}px`, top: `${pos.top}px` }"
     >
       <div class="flyout-head">
@@ -453,7 +466,23 @@ onBeforeUnmount(() => {
           </svg>
         </button>
       </div>
-      <template v-if="category">
+      <template v-if="openKey === 'modules'">
+        <p v-if="!circuit.modules.length" class="template-status">{{ t('module.empty') }}</p>
+        <div v-else class="module-library">
+          <button
+            v-for="module in circuit.modules"
+            :key="module.id"
+            class="item module-add"
+            :data-label="t('module.instance', { name: module.name })"
+            :data-module-id="module.id"
+            @click="addModule(module.id, $event)"
+          >
+            <span class="item-icon"><NodeGlyph type="module" /></span>
+            <span>{{ module.name }}</span>
+          </button>
+        </div>
+      </template>
+      <template v-else-if="category">
         <button
           v-for="item in category.items"
           :key="item.type"
@@ -632,6 +661,20 @@ onBeforeUnmount(() => {
 
 .flyout.templates {
   width: 258px;
+}
+
+.module-library {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.module-add {
+  cursor: pointer;
+}
+
+.module-add:active {
+  cursor: pointer;
 }
 
 .template-item {

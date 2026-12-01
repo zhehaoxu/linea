@@ -4,7 +4,7 @@ import TopBar from './components/TopBar.vue'
 import LeftToolbar from './components/LeftToolbar.vue'
 import CircuitCanvas from './components/CircuitCanvas.vue'
 import LanguageSwitch from './components/LanguageSwitch.vue'
-import { circuit, clearCircuit, copySelection, cutSelection, duplicateSelection, flushPersist, importCircuit, pasteClipboard, redo, toggleRunning, undo } from './circuit/store'
+import { clearCircuit, copySelection, cutSelection, duplicateSelection, exportCircuitData, flushPersist, importCircuit, pasteClipboard, redo, toggleRunning, undo } from './circuit/store'
 import { parseCircuit, serializeCircuit } from './circuit/persist'
 import type { LoadedCircuitTemplate } from './circuit/templates'
 import type { BasicNodeType, Vec } from './types'
@@ -15,6 +15,10 @@ const importInput = ref<HTMLInputElement | null>(null)
 function handleDrop(type: BasicNodeType, point: Vec | null) {
   if (point) canvas.value?.addNodeAtClient(type, point.x, point.y)
   else canvas.value?.addNodeCenter(type)
+}
+
+function handleAddModule(moduleId: string) {
+  canvas.value?.addModuleCenter(moduleId)
 }
 
 function handleRun() {
@@ -50,7 +54,8 @@ interface SaveFilePickerOptions {
 }
 
 async function handleExport() {
-  const text = serializeCircuit(circuit.nodes, circuit.wires, circuit.groups, circuit.folds)
+  const data = exportCircuitData()
+  const text = serializeCircuit(data.nodes, data.wires, data.groups ?? [], data.folds ?? [], data.modules ?? [])
   const picker = (
     window as unknown as {
       showSaveFilePicker?: (options?: SaveFilePickerOptions) => Promise<SaveFileHandle>
@@ -162,7 +167,7 @@ onBeforeUnmount(() => {
         class="import-input"
         @change="handleImportFile"
       />
-      <LeftToolbar @drop="handleDrop" @load-template="handleTemplate" />
+      <LeftToolbar @drop="handleDrop" @add-module="handleAddModule" @load-template="handleTemplate" />
       <LanguageSwitch />
     </div>
   </div>

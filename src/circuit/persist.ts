@@ -1,4 +1,4 @@
-import type { CircuitFold, CircuitGroup, CircuitNode, MergeInput, NodeSlice, NodeType, Wire } from '../types'
+import type { CircuitFold, CircuitGroup, CircuitNode, MergeInput, ModuleDefinition, ModulePort, NodeSlice, NodeType, Wire } from '../types'
 import {
   DEFAULT_WIDTH,
   MAX_WIDTH,
@@ -19,6 +19,7 @@ export interface CircuitData {
   wires: Wire[]
   groups?: CircuitGroup[]
   folds?: CircuitFold[]
+  modules?: ModuleDefinition[]
 }
 
 export const STORAGE_KEY = 'linea.circuit.v1'
@@ -133,6 +134,7 @@ export function serializeCircuit(
   wires: Wire[],
   groups: CircuitGroup[],
   folds: CircuitFold[],
+  modules: ModuleDefinition[] = [],
 ): string {
   return JSON.stringify(
     {
@@ -142,13 +144,14 @@ export function serializeCircuit(
       wires,
       groups,
       folds,
+      ...(modules.length ? { modules } : {}),
     },
     null,
     2,
   )
 }
 
-function parseNodes(rawNodes: unknown, legacyOrder: boolean): CircuitNode[] {
+function parseNodes(rawNodes: unknown, legacyOrder: boolean, allowModules = true): CircuitNode[] {
   const nodes: CircuitNode[] = []
   const nodeIds = new Set<string>()
   for (const item of rawNodes as unknown[]) {
@@ -160,6 +163,7 @@ function parseNodes(rawNodes: unknown, legacyOrder: boolean): CircuitNode[] {
     if (typeof type !== 'string' || !Object.prototype.hasOwnProperty.call(NODE_SPECS, type)) {
       throw new Error('invalid node type')
     }
+    if (type === 'module' && !allowModules) throw new Error('nested module')
     if (
       typeof item.x !== 'number' ||
       !Number.isFinite(item.x) ||
@@ -184,6 +188,14 @@ function parseNodes(rawNodes: unknown, legacyOrder: boolean): CircuitNode[] {
     }
     if (nodeType === 'text') {
       node.text = typeof item.text === 'string' ? item.text : ''
+    }
+    if (nodeType === 'module') {
+      if (typeof item.moduleId !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(item.moduleId)) {
+        throw new Error('invalid module reference')
+      }
+      node.moduleId = item.moduleId
+    } else if (item.moduleId !== undefined) {
+      throw new Error('invalid module reference')
     }
     if (nodeType === 'display') {
       const rawMode = isRecord(item.params) ? item.params.inputMode : undefined
@@ -229,7 +241,7 @@ function parseNodes(rawNodes: unknown, legacyOrder: boolean): CircuitNode[] {
   return nodes
 }
 
-function parseWires(rawWires: unknown, nodes: CircuitNode[]): Wire[] {
+function parseWires(rawWires: unknown, nodes: CircuitNode[], modules: ModuleDefinition[] = []): Wire[] {
   const nodeById = new Map(nodes.map(node => [node.id, node]))
   const wires: Wire[] = []
   const wireIds = new Set<string>()
@@ -244,13 +256,13 @@ function parseWires(rawWires: unknown, nodes: CircuitNode[]): Wire[] {
     const fromNode = nodeById.get(from.nodeId)
     const toNode = nodeById.get(to.nodeId)
     if (!fromNode || !toNode || fromNode.id === toNode.id) throw new Error('invalid wire node')
-    if (!nodeSpec(fromNode).outs.some(port => port.id === from.port)) {
+    if (!nodeSpec(fromNode, modules).outs.some(port => port.id === from.port)) {
       throw new Error('invalid output port')
     }
-    if (!nodeSpec(toNode).ins.some(port => port.id === to.port)) {
+    if (!nodeSpec(toNode, modules).ins.some(port => port.id === to.port)) {
       throw new Error('invalid input port')
     }
-    if (!portsMatch(fromNode, from.port, toNode, to.port)) {
+    if (!portsMatch(fromNode, from.port, toNode, to.port, modules)) {
       throw new Error('wire width mismatch')
     }
     const inputKey = `${to.nodeId}:${to.port}`
@@ -362,6 +374,102 @@ function parseFolds(
   return folds
 }
 
+function parseModulePorts(rawPorts: unknown, nodes: CircuitNode[]): ModulePort[] {
+  if (!Array.isArray(rawPorts) || rawPorts.length > MAX_PORTS) throw new Error('invalid module ports')
+  const nodeById = new Map(nodes.map(node => [node.id, node]))
+  const ids = new Set<string>()
+  const occupiedTargets = new Set<string>()
+  const ports: ModulePort[] = []
+  for (const item of rawPorts) {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== 'string' ||
+      !item.id ||
+      item.id.includes(':') ||
+      ids.has(item.id) ||
+      (item.dir !== 'in' && item.dir !== 'out') ||
+      typeof item.width !== 'number' ||
+      !Number.isInteger(item.width) ||
+      item.width < 1 ||
+      item.width > MAX_WIDTH
+    ) {
+      throw new Error('invalid module port')
+    }
+    const id = item.id
+    const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : id.toUpperCase()
+    ids.add(id)
+    if (item.dir === 'in') {
+      if (!Array.isArray(item.targets) || !item.targets.length) throw new Error('invalid module port targets')
+      const targets = item.targets.map(readEnd)
+      const unique = new Set<string>()
+      for (const target of targets) {
+        const node = nodeById.get(target.nodeId)
+        const key = `${target.nodeId}:${target.port}`
+        if (!node || unique.has(key) || occupiedTargets.has(key)) throw new Error('invalid module port targets')
+        const port = nodeSpec(node).ins.find(entry => entry.id === target.port)
+        if (!port || (port.width ?? 1) !== item.width) throw new Error('module port width mismatch')
+        unique.add(key)
+        occupiedTargets.add(key)
+      }
+      ports.push({ id, name, dir: 'in', width: item.width, targets })
+    } else {
+      const source = readEnd(item.source)
+      const node = nodeById.get(source.nodeId)
+      const port = node ? nodeSpec(node).outs.find(entry => entry.id === source.port) : undefined
+      if (!node || !port || (port.width ?? 1) !== item.width) throw new Error('module port width mismatch')
+      ports.push({ id, name, dir: 'out', width: item.width, source })
+    }
+  }
+  return ports
+}
+
+function parseModules(rawModules: unknown, legacyOrder: boolean): ModuleDefinition[] {
+  if (rawModules === undefined) return []
+  if (!Array.isArray(rawModules)) throw new Error('invalid modules')
+  const modules: ModuleDefinition[] = []
+  const ids = new Set<string>()
+  for (const item of rawModules) {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== 'string' ||
+      !/^[a-z0-9][a-z0-9-]*$/.test(item.id) ||
+      ids.has(item.id) ||
+      typeof item.name !== 'string' ||
+      !item.name.trim() ||
+      !isRecord(item.body) ||
+      !Array.isArray(item.body.nodes) ||
+      !Array.isArray(item.body.wires)
+    ) {
+      throw new Error('invalid module')
+    }
+    const nodes = parseNodes(item.body.nodes, legacyOrder, false)
+    const wires = parseWires(item.body.wires, nodes)
+    const { groups, legacyFolds } = parseGroups(item.body.groups, nodes)
+    const folds = parseFolds(item.body.folds, nodes, legacyFolds)
+    const ports = parseModulePorts(item.ports, nodes)
+    const boundaryInputs = new Set(
+      ports.flatMap(port =>
+        port.dir === 'in' ? port.targets.map(target => `${target.nodeId}:${target.port}`) : [],
+      ),
+    )
+    if (wires.some(wire => boundaryInputs.has(`${wire.to.nodeId}:${wire.to.port}`))) {
+      throw new Error('invalid module port targets')
+    }
+    ids.add(item.id)
+    modules.push({ id: item.id, name: item.name.trim(), ports, body: { nodes, wires, groups, folds } })
+  }
+  return modules
+}
+
+function validateModuleReferences(nodes: CircuitNode[], modules: ModuleDefinition[]): void {
+  const ids = new Set(modules.map(module => module.id))
+  for (const node of nodes) {
+    if (node.type === 'module' && (!node.moduleId || !ids.has(node.moduleId))) {
+      throw new Error('missing module')
+    }
+  }
+}
+
 export function parseCircuit(text: string): CircuitData {
   let raw: unknown
   try {
@@ -378,11 +486,13 @@ export function parseCircuit(text: string): CircuitData {
   const legacyOrder =
     typeof raw.version !== 'number' || !Number.isFinite(raw.version) || raw.version < SCHEMA_VERSION
 
+  const modules = parseModules(raw.modules, legacyOrder)
   const nodes = parseNodes(raw.nodes, legacyOrder)
-  const wires = parseWires(raw.wires, nodes)
+  validateModuleReferences(nodes, modules)
+  const wires = parseWires(raw.wires, nodes, modules)
   const { groups, legacyFolds } = parseGroups(raw.groups, nodes)
   const folds = parseFolds(raw.folds, nodes, legacyFolds)
-  return { nodes, wires, groups, folds }
+  return { nodes, wires, groups, folds, ...(modules.length ? { modules } : {}) }
 }
 
 export function loadStoredCircuit(): CircuitData | null {
@@ -412,9 +522,10 @@ export function saveStoredCircuit(
   wires: Wire[],
   groups: CircuitGroup[],
   folds: CircuitFold[],
+  modules: ModuleDefinition[] = [],
 ): boolean {
   try {
-    localStorage.setItem(STORAGE_KEY, serializeCircuit(nodes, wires, groups, folds))
+    localStorage.setItem(STORAGE_KEY, serializeCircuit(nodes, wires, groups, folds, modules))
     return true
   } catch (error) {
     console.warn('Linea could not save the circuit to local storage.', error)

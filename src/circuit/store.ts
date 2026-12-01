@@ -4,6 +4,10 @@ import type {
   CircuitFold,
   CircuitGroup,
   CircuitNode,
+  ModuleDefinition,
+  ModuleInputPort,
+  ModuleOutputPort,
+  ModulePort,
   NodeSlice,
   Selection,
   Tool,
@@ -40,12 +44,35 @@ let wireSeq = 0
 let groupSeq = 0
 let foldSeq = 0
 
-interface Snapshot {
+interface RootState {
   nodes: CircuitNode[]
   wires: Wire[]
   groups: CircuitGroup[]
   folds: CircuitFold[]
+}
+
+interface Snapshot {
+  root: RootState
+  modules: ModuleDefinition[]
+  scopePath: string[]
   selection: Selection | null
+}
+
+export interface EncapsulationPreview {
+  nodeCount: number
+  internalWireCount: number
+  boundaryWireCount: number
+  inputCount: number
+  outputCount: number
+  ports: ModulePort[]
+}
+
+interface EncapsulationPlan {
+  module: ModuleDefinition
+  selectedIds: Set<string>
+  inputGroups: Map<string, { source: WireEnd; targets: WireEnd[] }>
+  outputGroups: Map<string, { source: WireEnd; destinations: WireEnd[] }>
+  outsideWires: Wire[]
 }
 
 const HISTORY_LIMIT = 60
@@ -54,7 +81,12 @@ export const historyState = reactive({ canUndo: false, canRedo: false })
 
 let past: Snapshot[] = []
 let future: Snapshot[] = []
-let committed: Snapshot = { nodes: [], wires: [], groups: [], folds: [], selection: null }
+let committed: Snapshot = {
+  root: { nodes: [], wires: [], groups: [], folds: [] },
+  modules: [],
+  scopePath: [],
+  selection: null,
+}
 let committedKey = ''
 let nudgeBase: Snapshot | null = null
 let nudgeTimer: number | undefined
@@ -68,6 +100,9 @@ function cloneNode(node: CircuitNode): CircuitNode {
             ...node.params,
             ...(node.params.slices
               ? { slices: node.params.slices.map(slice => ({ ...slice })) }
+              : {}),
+            ...(node.params.inputs
+              ? { inputs: node.params.inputs.map(input => ({ ...input })) }
               : {}),
           },
         }
@@ -96,26 +131,93 @@ function cloneFolds(folds: CircuitFold[]): CircuitFold[] {
   }))
 }
 
+function cloneRoot(root: RootState): RootState {
+  return {
+    nodes: cloneNodes(root.nodes),
+    wires: cloneWires(root.wires),
+    groups: cloneGroups(root.groups),
+    folds: cloneFolds(root.folds),
+  }
+}
+
+function cloneModules(modules: ModuleDefinition[]): ModuleDefinition[] {
+  return modules.map(module => ({
+    id: module.id,
+    name: module.name,
+    ports: module.ports.map(port =>
+      port.dir === 'in'
+        ? {
+            ...port,
+            targets: port.targets.map(target => ({ ...target })),
+          }
+        : { ...port, source: { ...port.source } },
+    ),
+    body: {
+      nodes: cloneNodes(module.body.nodes),
+      wires: cloneWires(module.body.wires),
+      groups: cloneGroups(module.body.groups),
+      folds: cloneFolds(module.body.folds),
+    },
+  }))
+}
+
 function cloneSelection(selection: Selection): Selection {
   return { nodes: [...selection.nodes], wires: [...selection.wires] }
 }
 
+function activeModuleDefinition(): ModuleDefinition | undefined {
+  if (circuit.scopePath.length !== 1) return undefined
+  const id = circuit.scopePath[0]
+  return circuit.modules.find(module => module.id === id)
+}
+
+function syncActiveBody() {
+  const module = activeModuleDefinition()
+  if (!module) {
+    circuit.root.nodes = circuit.nodes
+    circuit.root.wires = circuit.wires
+    circuit.root.groups = circuit.groups
+    circuit.root.folds = circuit.folds
+    return
+  }
+  module.body.nodes = circuit.nodes
+  module.body.wires = circuit.wires
+  module.body.groups = circuit.groups
+  module.body.folds = circuit.folds
+}
+
+function activateScope(path: string[]) {
+  circuit.scopePath = [...path]
+  const module = activeModuleDefinition()
+  if (module) {
+    circuit.nodes = module.body.nodes
+    circuit.wires = module.body.wires
+    circuit.groups = module.body.groups
+    circuit.folds = module.body.folds
+  } else {
+    circuit.scopePath = []
+    circuit.nodes = circuit.root.nodes
+    circuit.wires = circuit.root.wires
+    circuit.groups = circuit.root.groups
+    circuit.folds = circuit.root.folds
+  }
+}
+
 function takeSnapshot(): Snapshot {
+  syncActiveBody()
   return {
-    nodes: cloneNodes(circuit.nodes),
-    wires: cloneWires(circuit.wires),
-    groups: cloneGroups(circuit.groups),
-    folds: cloneFolds(circuit.folds),
+    root: cloneRoot(circuit.root),
+    modules: cloneModules(circuit.modules),
+    scopePath: [...circuit.scopePath],
     selection: circuit.selection ? cloneSelection(circuit.selection) : null,
   }
 }
 
 function snapshotKey(snapshot: Snapshot): string {
   return JSON.stringify({
-    nodes: snapshot.nodes,
-    wires: snapshot.wires,
-    groups: snapshot.groups,
-    folds: snapshot.folds,
+    root: snapshot.root,
+    modules: snapshot.modules,
+    scopePath: snapshot.scopePath,
   })
 }
 
@@ -129,7 +231,14 @@ let persistDirty = false
 
 function persistCircuit() {
   if (!persistDirty) return
-  if (saveStoredCircuit(circuit.nodes, circuit.wires, circuit.groups, circuit.folds)) {
+  syncActiveBody()
+  if (saveStoredCircuit(
+    circuit.root.nodes,
+    circuit.root.wires,
+    circuit.root.groups,
+    circuit.root.folds,
+    circuit.modules,
+  )) {
     persistDirty = false
   }
 }
@@ -159,11 +268,11 @@ export function persistCircuitState() {
 }
 
 function applySnapshot(snapshot: Snapshot) {
-  circuit.nodes = cloneNodes(snapshot.nodes)
-  circuit.wires = cloneWires(snapshot.wires)
-  circuit.groups = cloneGroups(snapshot.groups)
-  circuit.folds = cloneFolds(snapshot.folds)
+  circuit.root = cloneRoot(snapshot.root)
+  circuit.modules = cloneModules(snapshot.modules)
   circuit.selection = snapshot.selection ? cloneSelection(snapshot.selection) : null
+  activateScope(snapshot.scopePath)
+  if (!activeModuleDefinition() && snapshot.scopePath.length) circuit.selection = null
 }
 
 export function recordHistory() {
@@ -217,11 +326,10 @@ export function nudgeSelection(dx: number, dy: number) {
   if (!moved) return
   if (!nudgeBase) {
     nudgeBase = {
-      nodes: cloneNodes(committed.nodes),
-      wires: cloneWires(committed.wires),
-      groups: cloneGroups(committed.groups),
-      folds: cloneFolds(committed.folds),
-      selection: circuit.selection ? cloneSelection(circuit.selection) : null,
+      root: cloneRoot(committed.root),
+      modules: cloneModules(committed.modules),
+      scopePath: [...committed.scopePath],
+      selection: committed.selection ? cloneSelection(committed.selection) : null,
     }
   }
   if (nudgeTimer !== undefined) window.clearTimeout(nudgeTimer)
@@ -256,10 +364,13 @@ export function redo() {
 }
 
 export const circuit = reactive({
+  root: { nodes: [] as CircuitNode[], wires: [] as Wire[], groups: [] as CircuitGroup[], folds: [] as CircuitFold[] },
   nodes: [] as CircuitNode[],
   wires: [] as Wire[],
   groups: [] as CircuitGroup[],
   folds: [] as CircuitFold[],
+  modules: [] as ModuleDefinition[],
+  scopePath: [] as string[],
   selection: null as Selection | null,
   tool: 'select' as Tool,
   running: false,
@@ -268,6 +379,356 @@ export const circuit = reactive({
 })
 
 export const CLOCK_RATES = [0.5, 1, 2, 4]
+
+export function isModuleScope(): boolean {
+  return circuit.scopePath.length > 0
+}
+
+export function activeModule(): ModuleDefinition | undefined {
+  return activeModuleDefinition()
+}
+
+function boundaryNodeIds(module: ModuleDefinition | undefined): Set<string> {
+  const ids = new Set<string>()
+  if (!module) return ids
+  for (const port of module.ports) {
+    if (port.dir === 'in') for (const target of port.targets) ids.add(target.nodeId)
+    else ids.add(port.source.nodeId)
+  }
+  return ids
+}
+
+export function isBoundaryNode(id: string): boolean {
+  return boundaryNodeIds(activeModuleDefinition()).has(id)
+}
+
+function isBoundaryInput(nodeId: string, port: string): boolean {
+  const module = activeModuleDefinition()
+  if (!module) return false
+  return module.ports.some(
+    item =>
+      item.dir === 'in' &&
+      item.targets.some(target => target.nodeId === nodeId && target.port === port),
+  )
+}
+
+function rememberNavigationContext() {
+  committed = takeSnapshot()
+  committedKey = snapshotKey(committed)
+}
+
+export function enterModule(moduleId: string): boolean {
+  if (circuit.scopePath.length || !circuit.modules.some(module => module.id === moduleId)) return false
+  flushNudge()
+  circuit.running = false
+  syncActiveBody()
+  activateScope([moduleId])
+  circuit.selection = null
+  rememberNavigationContext()
+  return true
+}
+
+export function exitModule(): boolean {
+  if (!circuit.scopePath.length) return false
+  flushNudge()
+  circuit.running = false
+  syncActiveBody()
+  activateScope([])
+  circuit.selection = null
+  rememberNavigationContext()
+  return true
+}
+
+export function returnToRoot() {
+  if (circuit.scopePath.length) exitModule()
+}
+
+export function addModuleInstance(moduleId: string, x: number, y: number): CircuitNode | null {
+  if (circuit.scopePath.length || !circuit.modules.some(module => module.id === moduleId)) return null
+  flushNudge()
+  const node: CircuitNode = {
+    id: `n${++nodeSeq}`,
+    type: 'module',
+    moduleId,
+    x: Math.round(x),
+    y: Math.round(y),
+    value: 0,
+  }
+  circuit.nodes.push(node)
+  circuit.selection = { nodes: [node.id], wires: [] }
+  recordHistory()
+  return node
+}
+
+export function setModuleName(moduleId: string, name: string): boolean {
+  const module = circuit.modules.find(item => item.id === moduleId)
+  const next = name.trim().slice(0, 48)
+  if (!module || !next || module.name === next) return false
+  flushNudge()
+  module.name = next
+  recordHistory()
+  return true
+}
+
+export function setModulePortName(moduleId: string, portId: string, name: string): boolean {
+  const module = circuit.modules.find(item => item.id === moduleId)
+  const port = module?.ports.find(item => item.id === portId)
+  const next = name.trim().slice(0, 48)
+  if (!port || !next || port.name === next) return false
+  flushNudge()
+  port.name = next
+  recordHistory()
+  return true
+}
+
+export function moduleInstanceCount(moduleId: string): number {
+  return circuit.nodes.filter(node => node.type === 'module' && node.moduleId === moduleId).length
+}
+
+function uniqueModuleName(raw: string): string {
+  let name = raw
+  let suffix = 2
+  while (circuit.modules.some(module => module.name === name)) name = `${raw} ${suffix++}`
+  return name
+}
+
+export function duplicateModule(moduleId: string, nameSuffix = 'copy'): ModuleDefinition | null {
+  if (circuit.scopePath.length) return null
+  const source = circuit.modules.find(module => module.id === moduleId)
+  if (!source) return null
+  const copy = cloneModules([source])[0]
+  copy.id = moduleIdFromName(`${source.name} ${nameSuffix}`)
+  copy.name = uniqueModuleName(`${source.name} ${nameSuffix}`)
+  flushNudge()
+  circuit.modules.push(copy)
+  recordHistory()
+  return copy
+}
+
+export function deleteModule(moduleId: string, removeInstances = false): boolean {
+  if (circuit.scopePath.length) return false
+  const index = circuit.modules.findIndex(module => module.id === moduleId)
+  if (index < 0) return false
+  const instanceIds = new Set(
+    circuit.nodes
+      .filter(node => node.type === 'module' && node.moduleId === moduleId)
+      .map(node => node.id),
+  )
+  if (instanceIds.size && !removeInstances) return false
+  flushNudge()
+  circuit.modules.splice(index, 1)
+  if (instanceIds.size) {
+    circuit.nodes = circuit.nodes.filter(node => !instanceIds.has(node.id))
+    circuit.wires = circuit.wires.filter(
+      wire => !instanceIds.has(wire.from.nodeId) && !instanceIds.has(wire.to.nodeId),
+    )
+    pruneSelection()
+    pruneGroups()
+    pruneFolds()
+  }
+  pruneClipboardModules()
+  recordHistory()
+  return true
+}
+
+function moduleIdFromName(name: string): string {
+  const base = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'module'
+  let id = base
+  let suffix = 2
+  while (circuit.modules.some(module => module.id === id)) id = `${base}-${suffix++}`
+  return id
+}
+
+function uniquePortName(raw: string, used: Set<string>, fallback: string): string {
+  const cleaned = raw.replace(/[\[\]]/g, '').trim().toUpperCase() || fallback
+  let name = cleaned
+  let suffix = 2
+  while (used.has(name)) name = `${cleaned}${suffix++}`
+  used.add(name)
+  return name
+}
+
+export function canEncapsulateSelection(): boolean {
+  if (circuit.scopePath.length) return false
+  const selection = circuit.selection
+  if (!selection?.nodes.length) return false
+  const selected = new Set(selection.nodes)
+  const nodes = circuit.nodes.filter(node => selected.has(node.id))
+  return nodes.length > 0 && nodes.every(node => node.type !== 'module')
+}
+
+function buildEncapsulationPlan(name: string): EncapsulationPlan | null {
+  if (!canEncapsulateSelection()) return null
+  const selection = circuit.selection!
+  const selected = new Set(selection.nodes)
+  const selectedNodes = circuit.nodes.filter(node => selected.has(node.id))
+  if (selectedNodes.some(node => node.type === 'module')) return null
+  const nodeById = new Map(circuit.nodes.map(node => [node.id, node]))
+  const internalWires = circuit.wires.filter(
+    wire => selected.has(wire.from.nodeId) && selected.has(wire.to.nodeId),
+  )
+  const boundaryWires = circuit.wires.filter(
+    wire => selected.has(wire.from.nodeId) !== selected.has(wire.to.nodeId),
+  )
+  const outsideWires = circuit.wires.filter(
+    wire => !selected.has(wire.from.nodeId) && !selected.has(wire.to.nodeId),
+  )
+
+  const inputGroups = new Map<string, { source: WireEnd; targets: WireEnd[] }>()
+  const outputGroups = new Map<string, { source: WireEnd; destinations: WireEnd[] }>()
+  for (const wire of boundaryWires) {
+    if (selected.has(wire.to.nodeId)) {
+      const key = `${wire.from.nodeId}:${wire.from.port}`
+      const group = inputGroups.get(key)
+      if (group) group.targets.push({ ...wire.to })
+      else inputGroups.set(key, { source: { ...wire.from }, targets: [{ ...wire.to }] })
+    } else {
+      const key = `${wire.from.nodeId}:${wire.from.port}`
+      const group = outputGroups.get(key)
+      if (group) group.destinations.push({ ...wire.to })
+      else outputGroups.set(key, { source: { ...wire.from }, destinations: [{ ...wire.to }] })
+    }
+  }
+
+  const ports: ModulePort[] = []
+  const usedNames = new Set<string>()
+  let inputIndex = 0
+  for (const group of inputGroups.values()) {
+    const target = group.targets[0]
+    const node = nodeById.get(target.nodeId)!
+    const label = nodeSpec(node, circuit.modules).ins.find(port => port.id === target.port)?.label
+    const id = `in${inputIndex++}`
+    const port: ModuleInputPort = {
+      id,
+      name: uniquePortName(label ?? target.port, usedNames, id.toUpperCase()),
+      dir: 'in',
+      width: portWidth(node, target.port, circuit.modules),
+      targets: group.targets,
+    }
+    ports.push(port)
+  }
+  let outputIndex = 0
+  for (const group of outputGroups.values()) {
+    const node = nodeById.get(group.source.nodeId)!
+    const label = nodeSpec(node, circuit.modules).outs.find(port => port.id === group.source.port)?.label
+    const id = `out${outputIndex++}`
+    const port: ModuleOutputPort = {
+      id,
+      name: uniquePortName(label ?? group.source.port, usedNames, id.toUpperCase()),
+      dir: 'out',
+      width: portWidth(node, group.source.port, circuit.modules),
+      source: group.source,
+    }
+    ports.push(port)
+  }
+
+  const module: ModuleDefinition = {
+    id: moduleIdFromName(name),
+    name: name.trim() || 'Module',
+    ports,
+    body: {
+      nodes: cloneNodes(selectedNodes),
+      wires: cloneWires(internalWires),
+      groups: cloneGroups(circuit.groups.filter(group => group.nodes.every(id => selected.has(id)))),
+      folds: cloneFolds(circuit.folds.filter(fold => fold.nodes.every(id => selected.has(id)))),
+    },
+  }
+  return { module, selectedIds: selected, inputGroups, outputGroups, outsideWires }
+}
+
+export function previewEncapsulation(name = 'Module'): EncapsulationPreview | null {
+  const plan = buildEncapsulationPlan(name)
+  if (!plan) return null
+  const inputCount = plan.module.ports.filter(port => port.dir === 'in').length
+  const outputCount = plan.module.ports.filter(port => port.dir === 'out').length
+  const boundaryWireCount = [...plan.inputGroups.values()].reduce((sum, group) => sum + group.targets.length, 0)
+    + [...plan.outputGroups.values()].reduce((sum, group) => sum + group.destinations.length, 0)
+  return {
+    nodeCount: plan.module.body.nodes.length,
+    internalWireCount: plan.module.body.wires.length,
+    boundaryWireCount,
+    inputCount,
+    outputCount,
+    ports: plan.module.ports,
+  }
+}
+
+function applyEncapsulationPortNames(module: ModuleDefinition, portNames: Record<string, string>) {
+  const names = module.ports.map(port => portNames[port.id]?.trim().slice(0, 48) || port.name)
+  const used = new Set<string>()
+  module.ports.forEach((port, index) => {
+    let name = names[index]
+    let suffix = 2
+    while (used.has(name)) name = `${names[index]} ${suffix++}`
+    port.name = name
+    used.add(name)
+  })
+}
+
+export function encapsulateSelection(
+  name: string,
+  portNames: Record<string, string> = {},
+): ModuleDefinition | null {
+  const plan = buildEncapsulationPlan(name)
+  if (!plan) return null
+  const { module, selectedIds: selected, inputGroups, outputGroups, outsideWires } = plan
+  applyEncapsulationPortNames(module, portNames)
+  flushNudge()
+  const minX = Math.min(...module.body.nodes.map(node => node.x))
+  const minY = Math.min(...module.body.nodes.map(node => node.y))
+  const instance: CircuitNode = {
+    id: `n${++nodeSeq}`,
+    type: 'module',
+    moduleId: module.id,
+    x: minX,
+    y: minY,
+    value: 0,
+  }
+  const inputIdBySource = new Map<string, string>()
+  let inputIdIndex = 0
+  for (const key of inputGroups.keys()) inputIdBySource.set(key, `in${inputIdIndex++}`)
+  const outputIdBySource = new Map<string, string>()
+  let outputIdIndex = 0
+  for (const key of outputGroups.keys()) outputIdBySource.set(key, `out${outputIdIndex++}`)
+
+  const rewired: Wire[] = outsideWires.map(wire => cloneWires([wire])[0])
+  for (const [key, group] of inputGroups) {
+    rewired.push({
+      id: `w${++wireSeq}`,
+      from: { ...group.source },
+      to: { nodeId: instance.id, port: inputIdBySource.get(key)! },
+    })
+  }
+  for (const [key, group] of outputGroups) {
+    for (const destination of group.destinations) {
+      rewired.push({
+        id: `w${++wireSeq}`,
+        from: { nodeId: instance.id, port: outputIdBySource.get(key)! },
+        to: { ...destination },
+      })
+    }
+  }
+
+  circuit.modules.push(module)
+  circuit.nodes = [...circuit.nodes.filter(node => !selected.has(node.id)), instance]
+  circuit.wires = rewired
+  const remapStructure = <T extends { nodes: string[] }>(item: T): T | null => {
+    if (item.nodes.every(id => selected.has(id))) return null
+    const nodes = [...new Set(item.nodes.map(id => selected.has(id) ? instance.id : id))]
+    return nodes.length >= 2 ? { ...item, nodes } : null
+  }
+  circuit.groups = circuit.groups.flatMap(group => {
+    const next = remapStructure(group)
+    return next ? [next] : []
+  })
+  circuit.folds = circuit.folds.flatMap(fold => {
+    const next = remapStructure(fold)
+    return next ? [next] : []
+  })
+  circuit.selection = { nodes: [instance.id], wires: [] }
+  recordHistory()
+  return module
+}
 
 export function addNode(type: BasicNodeType, x: number, y: number): CircuitNode {
   flushNudge()
@@ -325,6 +786,7 @@ function pruneFolds() {
 }
 
 export function removeNode(id: string) {
+  if (isBoundaryNode(id)) return
   flushNudge()
   circuit.nodes = circuit.nodes.filter(node => node.id !== id)
   circuit.wires = circuit.wires.filter(wire => wire.from.nodeId !== id && wire.to.nodeId !== id)
@@ -383,26 +845,28 @@ export function connectIssue(from: WireEnd, to: WireEnd): ConnectIssue {
   const fromNode = circuit.nodes.find(node => node.id === from.nodeId)
   const toNode = circuit.nodes.find(node => node.id === to.nodeId)
   if (!fromNode || !toNode) return 'width'
-  if (!nodeSpec(fromNode).outs.some(port => port.id === from.port)) return 'width'
-  if (!nodeSpec(toNode).ins.some(port => port.id === to.port)) return 'width'
+  if (!nodeSpec(fromNode, circuit.modules).outs.some(port => port.id === from.port)) return 'width'
+  if (!nodeSpec(toNode, circuit.modules).ins.some(port => port.id === to.port)) return 'width'
+  if (isBoundaryInput(toNode.id, to.port)) return 'width'
   const nextWires = circuit.wires.filter(
     wire => !(wire.to.nodeId === to.nodeId && wire.to.port === to.port),
   )
   nextWires.push({ id: '', from: { ...from }, to: { ...to } })
   if (hasWidthCycle(circuit.nodes, nextWires)) return 'width'
-  if (portsMatch(fromNode, from.port, toNode, to.port)) return null
+  if (portsMatch(fromNode, from.port, toNode, to.port, circuit.modules)) return null
+  if (isBoundaryNode(fromNode.id) || isBoundaryNode(toNode.id)) return 'width'
   if (toNode.type === 'merge') {
     const inputs = mergeInputs(toNode)
     const index = inputs.findIndex(input => input.id === to.port)
     if (index < 0) return 'width'
     const next = inputs.map((input, current) =>
-      current === index ? { ...input, width: portWidth(fromNode, from.port) } : input,
+      current === index ? { ...input, width: portWidth(fromNode, from.port, circuit.modules) } : input,
     )
     return computeMergeLayout(next) ? null : 'width'
   }
   if (isUnanchored(toNode, to.port, to)) {
     if (toNode.type === 'split') {
-      const width = portWidth(fromNode, from.port)
+      const width = portWidth(fromNode, from.port, circuit.modules)
       if (findSliceError(nodeSlices(toNode), 'split', width)) return 'slice'
     }
     return null
@@ -420,7 +884,8 @@ function adoptWidth(node: CircuitNode, width: number) {
 }
 
 function normalizeWidths() {
-  if (syncWidths(circuit.nodes, circuit.wires)) pruneSelection()
+  const locked = boundaryNodeIds(activeModuleDefinition())
+  if (syncWidths(circuit.nodes, circuit.wires, circuit.modules, locked)) pruneSelection()
 }
 
 export function connect(from: WireEnd, to: WireEnd): boolean {
@@ -434,13 +899,13 @@ export function connect(from: WireEnd, to: WireEnd): boolean {
   )
   if (existing && existing.from.nodeId === from.nodeId && existing.from.port === from.port) return false
   circuit.wires = circuit.wires.filter(wire => wire !== existing)
-  if (!portsMatch(fromNode, from.port, toNode, to.port)) {
+  if (!portsMatch(fromNode, from.port, toNode, to.port, circuit.modules)) {
     if (toNode.type === 'merge') {
       // 合线器端口宽度由连线推导，syncWidths 会更新输入宽度与输出位宽
     } else if (isUnanchored(toNode, to.port)) {
-      adoptWidth(toNode, portWidth(fromNode, from.port))
+      adoptWidth(toNode, portWidth(fromNode, from.port, circuit.modules))
     } else if (isUnanchored(fromNode, from.port)) {
-      adoptWidth(fromNode, portWidth(toNode, to.port))
+      adoptWidth(fromNode, portWidth(toNode, to.port, circuit.modules))
     }
   }
   circuit.wires.push({ id: `w${++wireSeq}`, from: { ...from }, to: { ...to } })
@@ -452,7 +917,7 @@ export function connect(from: WireEnd, to: WireEnd): boolean {
 
 export function setNodeWidth(id: string, width: unknown) {
   const node = circuit.nodes.find(item => item.id === id)
-  if (!node || node.type !== 'const') return
+  if (!node || node.type !== 'const' || isBoundaryNode(id)) return
   const next = clampWidth(width)
   const previous = nodeWidth(node)
   if (previous === next) return
@@ -471,7 +936,7 @@ export function setNodeWidth(id: string, width: unknown) {
 
 export function setDisplayInputMode(id: string, mode: unknown): boolean {
   const node = circuit.nodes.find(item => item.id === id)
-  if (!node || node.type !== 'display' || (mode !== 'bits' && mode !== 'bus')) return false
+  if (!node || node.type !== 'display' || isBoundaryNode(id) || (mode !== 'bits' && mode !== 'bus')) return false
   if (displayInputMode(node) === mode) return true
   flushNudge()
   node.params = { ...node.params, inputMode: mode }
@@ -483,7 +948,7 @@ export function setDisplayInputMode(id: string, mode: unknown): boolean {
 
 export function setNodeSlices(id: string, slices: NodeSlice[]): boolean {
   const node = circuit.nodes.find(item => item.id === id)
-  if (!node || node.type !== 'split') return false
+  if (!node || node.type !== 'split' || isBoundaryNode(id)) return false
   if (!Array.isArray(slices)) return false
   const limit = sliceLimit(node, circuit.wires)
   if (findSliceError(slices, 'split', limit)) return false
@@ -507,7 +972,7 @@ export function setNodeSlices(id: string, slices: NodeSlice[]): boolean {
 
 export function addMergeInput(id: string): boolean {
   const node = circuit.nodes.find(item => item.id === id)
-  if (!node || node.type !== 'merge') return false
+  if (!node || node.type !== 'merge' || isBoundaryNode(id)) return false
   const inputs = mergeInputs(node)
   const next = [...inputs, { id: nextPortId('merge', inputs), width: 1 }]
   if (inputs.length >= MAX_PORTS || !computeMergeLayout(next)) return false
@@ -520,7 +985,7 @@ export function addMergeInput(id: string): boolean {
 
 export function setMergeInputStart(id: string, index: number, text: unknown): boolean {
   const node = circuit.nodes.find(item => item.id === id)
-  if (!node || node.type !== 'merge') return false
+  if (!node || node.type !== 'merge' || isBoundaryNode(id)) return false
   const inputs = mergeInputs(node)
   const input = inputs[index]
   if (!input) return false
@@ -554,7 +1019,7 @@ export function setMergeInputStart(id: string, index: number, text: unknown): bo
 
 export function removeMergeInput(id: string, index: number): boolean {
   const node = circuit.nodes.find(item => item.id === id)
-  if (!node || node.type !== 'merge') return false
+  if (!node || node.type !== 'merge' || isBoundaryNode(id)) return false
   const inputs = mergeInputs(node)
   if (inputs.length <= 1 || index < 0 || index >= inputs.length) return false
   const removed = inputs[index]
@@ -620,8 +1085,9 @@ export function deleteSelection() {
   const selection = circuit.selection
   if (!selection || (!selection.nodes.length && !selection.wires.length)) return
   flushNudge()
-  const nodeIds = new Set(selection.nodes)
+  const nodeIds = new Set(selection.nodes.filter(id => !isBoundaryNode(id)))
   const wireIds = new Set(selection.wires)
+  if (!nodeIds.size && !wireIds.size) return
   circuit.nodes = circuit.nodes.filter(node => !nodeIds.has(node.id))
   circuit.wires = circuit.wires.filter(
     wire =>
@@ -691,7 +1157,7 @@ function unitBounds(ids: string[], nodes: CircuitNode[]): AlignUnit {
   let right = -Infinity
   let bottom = -Infinity
   for (const node of nodes) {
-    const frame = nodeFrame(node)
+    const frame = nodeFrame(node, circuit.modules)
     left = Math.min(left, frame.x)
     top = Math.min(top, frame.y)
     right = Math.max(right, frame.x + frame.w)
@@ -863,6 +1329,27 @@ let pasteCount = 0
 
 export const clipboardState = reactive({ hasData: false })
 
+function pruneClipboardModules() {
+  if (!clipboard) return
+  const moduleIds = new Set(circuit.modules.map(module => module.id))
+  clipboard.nodes = clipboard.nodes.filter(node =>
+    node.type !== 'module' || Boolean(node.moduleId && moduleIds.has(node.moduleId)),
+  )
+  const nodeIds = new Set(clipboard.nodes.map(node => node.id))
+  clipboard.wires = clipboard.wires.filter(wire => nodeIds.has(wire.from.nodeId) && nodeIds.has(wire.to.nodeId))
+  clipboard.groups = clipboard.groups
+    .map(group => ({ ...group, nodes: group.nodes.filter(id => nodeIds.has(id)) }))
+    .filter(group => group.nodes.length >= 2)
+  clipboard.folds = clipboard.folds
+    .map(fold => ({ ...fold, nodes: fold.nodes.filter(id => nodeIds.has(id)) }))
+    .filter(fold => fold.nodes.length >= 2)
+  if (!clipboard.nodes.length) {
+    clipboard = null
+    clipboardState.hasData = false
+    pasteCount = 0
+  }
+}
+
 export function copySelection() {
   const selection = circuit.selection
   if (!selection || !selection.nodes.length) return
@@ -898,6 +1385,10 @@ export function cutSelection() {
 export function pasteClipboard() {
   const data = clipboard
   if (!data || !data.nodes.length) return
+  if (data.nodes.some(node =>
+    node.type === 'module' && (!node.moduleId || !circuit.modules.some(module => module.id === node.moduleId)),
+  )) return
+  if (circuit.scopePath.length && data.nodes.some(node => node.type === 'module')) return
   flushNudge()
   pasteCount += 1
   const offset = 24 * pasteCount
@@ -944,12 +1435,20 @@ export function duplicateSelection() {
 
 export function clearCircuit() {
   flushNudge()
+  syncActiveBody()
+  activateScope([])
+  circuit.root.nodes = []
+  circuit.root.wires = []
+  circuit.root.groups = []
+  circuit.root.folds = []
   circuit.nodes = []
   circuit.wires = []
   circuit.groups = []
   circuit.folds = []
+  circuit.modules = []
   circuit.selection = null
   circuit.running = false
+  pruneClipboardModules()
   recordHistory()
 }
 
@@ -958,21 +1457,24 @@ function syncSequences() {
   let maxWire = wireSeq
   let maxGroup = groupSeq
   let maxFold = foldSeq
-  for (const node of circuit.nodes) {
-    const match = /^n(\d+)$/.exec(node.id)
-    if (match) maxNode = Math.max(maxNode, Number(match[1]))
-  }
-  for (const wire of circuit.wires) {
-    const match = /^w(\d+)$/.exec(wire.id)
-    if (match) maxWire = Math.max(maxWire, Number(match[1]))
-  }
-  for (const group of circuit.groups) {
-    const match = /^g(\d+)$/.exec(group.id)
-    if (match) maxGroup = Math.max(maxGroup, Number(match[1]))
-  }
-  for (const fold of circuit.folds) {
-    const match = /^f(\d+)$/.exec(fold.id)
-    if (match) maxFold = Math.max(maxFold, Number(match[1]))
+  const scopes = [circuit.root, ...circuit.modules.map(module => module.body)]
+  for (const scope of scopes) {
+    for (const node of scope.nodes) {
+      const match = /^n(\d+)$/.exec(node.id)
+      if (match) maxNode = Math.max(maxNode, Number(match[1]))
+    }
+    for (const wire of scope.wires) {
+      const match = /^w(\d+)$/.exec(wire.id)
+      if (match) maxWire = Math.max(maxWire, Number(match[1]))
+    }
+    for (const group of scope.groups) {
+      const match = /^g(\d+)$/.exec(group.id)
+      if (match) maxGroup = Math.max(maxGroup, Number(match[1]))
+    }
+    for (const fold of scope.folds) {
+      const match = /^f(\d+)$/.exec(fold.id)
+      if (match) maxFold = Math.max(maxFold, Number(match[1]))
+    }
   }
   nodeSeq = maxNode
   wireSeq = maxWire
@@ -980,23 +1482,57 @@ function syncSequences() {
   foldSeq = maxFold
 }
 
+function normalizeModuleBodies() {
+  for (const module of circuit.modules) {
+    const locked = boundaryNodeIds(module)
+    syncWidths(module.body.nodes, module.body.wires, [], locked)
+    const existing = new Set(module.body.nodes.map(node => node.id))
+    module.body.groups = module.body.groups
+      .map(group => ({ ...group, nodes: group.nodes.filter(id => existing.has(id)) }))
+      .filter(group => group.nodes.length >= 2)
+    module.body.folds = module.body.folds
+      .map(fold => ({ ...fold, nodes: fold.nodes.filter(id => existing.has(id)) }))
+      .filter(fold => fold.nodes.length >= 2)
+  }
+}
+
+export function exportCircuitData(): CircuitData {
+  syncActiveBody()
+  return {
+    nodes: cloneNodes(circuit.root.nodes),
+    wires: cloneWires(circuit.root.wires),
+    groups: cloneGroups(circuit.root.groups),
+    folds: cloneFolds(circuit.root.folds),
+    modules: cloneModules(circuit.modules),
+  }
+}
+
 export function importCircuit(data: CircuitData) {
   flushNudge()
-  circuit.nodes = cloneNodes(data.nodes)
-  circuit.wires = cloneWires(data.wires)
-  circuit.groups = cloneGroups(data.groups ?? [])
-  circuit.folds = cloneFolds(data.folds ?? [])
+  syncActiveBody()
+  activateScope([])
+  circuit.root = {
+    nodes: cloneNodes(data.nodes),
+    wires: cloneWires(data.wires),
+    groups: cloneGroups(data.groups ?? []),
+    folds: cloneFolds(data.folds ?? []),
+  }
+  circuit.modules = cloneModules(data.modules ?? [])
+  activateScope([])
+  pruneClipboardModules()
   pruneGroups()
   pruneFolds()
+  normalizeWidths()
+  normalizeModuleBodies()
   circuit.selection = null
   circuit.running = false
   circuit.time = 0
   syncSequences()
-  normalizeWidths()
   recordHistory()
 }
 
 export function toggleRunning() {
+  returnToRoot()
   circuit.running = !circuit.running
 }
 
@@ -1036,14 +1572,21 @@ export function setClockFreq(id: string, rate: unknown) {
 
 const stored = loadStoredCircuit()
 if (stored) {
-  circuit.nodes = cloneNodes(stored.nodes)
-  circuit.wires = cloneWires(stored.wires)
-  circuit.groups = cloneGroups(stored.groups ?? [])
-  circuit.folds = cloneFolds(stored.folds ?? [])
+  circuit.root = {
+    nodes: cloneNodes(stored.nodes),
+    wires: cloneWires(stored.wires),
+    groups: cloneGroups(stored.groups ?? []),
+    folds: cloneFolds(stored.folds ?? []),
+  }
+  circuit.modules = cloneModules(stored.modules ?? [])
+  activateScope([])
   pruneGroups()
   pruneFolds()
   syncSequences()
   normalizeWidths()
+  normalizeModuleBodies()
+} else {
+  activateScope([])
 }
 past = []
 future = []

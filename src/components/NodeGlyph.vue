@@ -6,7 +6,7 @@ const props = defineProps<{ type: NodeType }>()
 
 type GateType = Exclude<
   NodeType,
-  'switch' | 'clock' | 'lamp' | 'display' | 'dff' | 'jkff' | 'tff' | 'srlatch' | 'mux' | 'dec2to4' | 'dec3to8' | 'text' | 'adder' | 'split' | 'merge' | 'const'
+  'switch' | 'clock' | 'lamp' | 'display' | 'dff' | 'jkff' | 'tff' | 'srlatch' | 'mux' | 'dec2to4' | 'dec3to8' | 'text' | 'adder' | 'split' | 'merge' | 'const' | 'module'
 >
 
 const GLYPHS: Record<GateType, string[]> = {
@@ -57,6 +57,7 @@ function pathsFor(type: NodeType): string[] {
   if (type === 'split') return ['M5 3H17V17H5Z', 'M2 10H5', 'M17 6H22M17 10H22M17 14H22']
   if (type === 'merge') return ['M5 3H17V17H5Z', 'M17 10H22', 'M2 6H5M2 10H5M2 14H5']
   if (type === 'const') return ['M6 5H20V15H6Z', 'M9.5 7.5L8 12.5M12.5 7.5L11 12.5M14 8.5H8M15 11H9', 'M20 10H23']
+  if (type === 'module') return ['M5 2H19V18H5Z', 'M1 6H5M1 10H5M1 14H5M19 7H23M19 13H23', 'M9 7H15M9 10H15M9 13H15']
   return GLYPHS[type]
 }
 

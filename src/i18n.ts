@@ -28,6 +28,8 @@ const MESSAGES = {
   'menu.duplicate': { zh: '创建副本', en: 'Duplicate' },
   'menu.delete': { zh: '删除', en: 'Delete' },
   'menu.deleteWire': { zh: '删除连线', en: 'Delete wire' },
+  'menu.encapsulate': { zh: '封装为模块', en: 'Encapsulate as module' },
+  'menu.editModule': { zh: '编辑模块', en: 'Edit module' },
   'menu.align': { zh: '对齐', en: 'Align' },
   'align.left': { zh: '左对齐', en: 'Align left' },
   'align.hcenter': { zh: '水平居中', en: 'Center horizontally' },
@@ -56,6 +58,7 @@ const MESSAGES = {
   'category.output': { zh: '输出器件', en: 'Outputs' },
   'category.sequential': { zh: '时序器件', en: 'Sequential' },
   'category.bus': { zh: '总线器件', en: 'Bus devices' },
+  'category.modules': { zh: '模块', en: 'Modules' },
 
   'node.switch': { zh: '输入开关', en: 'Input switch' },
   'node.clock': { zh: '时钟', en: 'Clock' },
@@ -80,6 +83,7 @@ const MESSAGES = {
   'node.split': { zh: '分线器', en: 'Bit splitter' },
   'node.merge': { zh: '合线器', en: 'Bit merger' },
   'node.const': { zh: '常量', en: 'Constant' },
+  'node.module': { zh: '模块实例', en: 'Module instance' },
 
   'props.title': { zh: '属性', en: 'Properties' },
   'props.expand': { zh: '展开属性面板', en: 'Expand properties panel' },
@@ -160,6 +164,50 @@ const MESSAGES = {
 
   'group.collapsed': { zh: '已折叠 · {count}', en: '{count} folded' },
   'group.expandHint': { zh: '双击展开', en: 'Double-click to expand' },
+
+  'module.empty': { zh: '还没有模块。选中器件后可“封装为模块”。', en: 'No modules yet. Select components and choose “Encapsulate as module”.' },
+  'module.name': { zh: '模块名称', en: 'Module name' },
+  'module.namePlaceholder': { zh: '例如：FullAdder', en: 'e.g. FullAdder' },
+  'module.create': { zh: '创建模块', en: 'Create module' },
+  'module.cancel': { zh: '取消', en: 'Cancel' },
+  'module.back': { zh: '返回顶层', en: 'Back to top level' },
+  'module.editing': { zh: '正在编辑模块', en: 'Editing module' },
+  'module.instance': { zh: '添加 {name} 实例', en: 'Add {name} instance' },
+  'module.instanceCount': { zh: '{count} 个实例', en: '{count} instances' },
+  'module.renameModule': { zh: '重命名 {name} 模块', en: 'Rename {name} module' },
+  'module.duplicateModule': { zh: '复制 {name} 模块', en: 'Duplicate {name} module' },
+  'module.deleteModule': { zh: '删除 {name} 模块', en: 'Delete {name} module' },
+  'module.deleteTitle': { zh: '删除模块', en: 'Delete module' },
+  'module.deleteMessage': {
+    zh: '“{name}”有 {count} 个实例。删除模块会同时移除这些实例及其连线，此操作可撤销。',
+    en: '“{name}” has {count} instances. Deleting it also removes those instances and their wires. This can be undone.',
+  },
+  'module.deleteConfirm': { zh: '删除模块', en: 'Delete module' },
+  'module.previewTitle': { zh: '封装预览', en: 'Encapsulation preview' },
+  'module.previewSummary': {
+    zh: '{nodes} 个器件 · {wires} 条内部连线 · {boundary} 条边界连线',
+    en: '{nodes} components · {wires} internal wires · {boundary} boundary wires',
+  },
+  'module.previewNoPorts': {
+    zh: '当前选区没有边界连线，将创建无端口模块。',
+    en: 'This selection has no boundary wires and will create a module without ports.',
+  },
+  'module.sharedNote': {
+    zh: '修改会同步到该模块的所有实例。',
+    en: 'Changes apply to every instance of this module.',
+  },
+  'module.inputPorts': { zh: '输入端口', en: 'Input ports' },
+  'module.outputPorts': { zh: '输出端口', en: 'Output ports' },
+  'module.inputPort': { zh: '输入', en: 'Input' },
+  'module.outputPort': { zh: '输出', en: 'Output' },
+  'module.portName': {
+    zh: '{dir}端口 {id} 名称',
+    en: '{dir} port {id} name',
+  },
+  'module.boundaryProtected': {
+    zh: '模块边界器件不可删除或修改端口',
+    en: 'Boundary components cannot be deleted or have their ports changed',
+  },
 
   'templates.button': { zh: '电路模板', en: 'Circuit templates' },
   'templates.title': { zh: '电路模板', en: 'Circuit templates' },
@@ -243,6 +291,7 @@ const NODE_LABEL_KEYS: Record<NodeType, MessageKey> = {
   split: 'node.split',
   merge: 'node.merge',
   const: 'node.const',
+  module: 'node.module',
 }
 
 export function nodeLabel(type: NodeType): string {

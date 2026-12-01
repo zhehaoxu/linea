@@ -1,4 +1,4 @@
-import type { CircuitNode, MergeInput, NodeSlice, Wire } from '../types'
+import type { CircuitNode, MergeInput, ModuleDefinition, NodeSlice, Wire } from '../types'
 import {
   MAX_WIDTH,
   computeMergeLayout,
@@ -30,20 +30,24 @@ export function sliceLimit(node: CircuitNode, wires: Wire[]): number {
   return connected ? nodeWidth(node) : MAX_WIDTH
 }
 
-function portWidthAt(node: CircuitNode, portId: string): number | null {
-  const spec = nodeSpec(node)
+function portWidthAt(node: CircuitNode, portId: string, modules: ModuleDefinition[]): number | null {
+  const spec = nodeSpec(node, modules)
   const port = [...spec.outs, ...spec.ins].find(item => item.id === portId)
   return port ? (port.width ?? 1) : null
 }
 
-function pruneMismatchedWires(nodes: CircuitNode[], wires: Wire[]): boolean {
+function pruneMismatchedWires(
+  nodes: CircuitNode[],
+  wires: Wire[],
+  modules: ModuleDefinition[],
+): boolean {
   const nodesById = new Map(nodes.map(node => [node.id, node]))
   const kept = wires.filter(wire => {
     const from = nodesById.get(wire.from.nodeId)
     const to = nodesById.get(wire.to.nodeId)
     if (!from || !to) return false
-    const fromWidth = portWidthAt(from, wire.from.port)
-    const toWidth = portWidthAt(to, wire.to.port)
+    const fromWidth = portWidthAt(from, wire.from.port, modules)
+    const toWidth = portWidthAt(to, wire.to.port, modules)
     return fromWidth !== null && toWidth !== null && fromWidth === toWidth
   })
   if (kept.length === wires.length) return false
@@ -109,7 +113,12 @@ export function hasWidthCycle(nodes: CircuitNode[], wires: Wire[]): boolean {
   return false
 }
 
-export function syncWidths(nodes: CircuitNode[], wires: Wire[]): boolean {
+export function syncWidths(
+  nodes: CircuitNode[],
+  wires: Wire[],
+  modules: ModuleDefinition[] = [],
+  lockedNodeIds: ReadonlySet<string> = new Set(),
+): boolean {
   const nodesById = new Map(nodes.map(node => [node.id, node]))
   const incoming = new Map<string, Wire[]>()
   const outgoing = new Map<string, Wire[]>()
@@ -128,7 +137,9 @@ export function syncWidths(nodes: CircuitNode[], wires: Wire[]): boolean {
   indexWires()
 
   const automatic = nodes.filter(
-    node => node.type === 'adder' || node.type === 'split' || node.type === 'merge',
+    node =>
+      !lockedNodeIds.has(node.id) &&
+      (node.type === 'adder' || node.type === 'split' || node.type === 'merge'),
   )
   const automaticIds = new Set(automatic.map(node => node.id))
   const maxUpdates = Math.max(256, (nodes.length + wires.length + 1) * 8)
@@ -159,7 +170,7 @@ export function syncWidths(nodes: CircuitNode[], wires: Wire[]): boolean {
         const derivedInputs = mergeInputs(node).map(input => {
           const wire = inputsForNode.find(item => item.to.port === input.id)
           const source = wire ? nodesById.get(wire.from.nodeId) : undefined
-          const width = source ? portWidth(source, wire!.from.port) : 1
+          const width = source ? portWidth(source, wire!.from.port, modules) : 1
           return width === input.width ? input : { ...input, width }
         })
         const layout = computeMergeLayout(derivedInputs, true)
@@ -185,7 +196,7 @@ export function syncWidths(nodes: CircuitNode[], wires: Wire[]): boolean {
         } else {
           const source = nodesById.get(wire.from.nodeId)
           if (!source) continue
-          nextWidth = portWidth(source, wire.from.port)
+          nextWidth = portWidth(source, wire.from.port, modules)
         }
       } else {
         const operands: number[] = []
@@ -193,13 +204,13 @@ export function syncWidths(nodes: CircuitNode[], wires: Wire[]): boolean {
         for (const wire of inputsForNode) {
           if (wire.to.port !== 'a' && wire.to.port !== 'b') continue
           const source = nodesById.get(wire.from.nodeId)
-          if (source) operands.push(portWidth(source, wire.from.port))
+          if (source) operands.push(portWidth(source, wire.from.port, modules))
         }
         for (const wire of outputsFromNode) {
           if (wire.from.port !== 'sum') continue
           const target = nodesById.get(wire.to.nodeId)
           // 合线器端口位宽由连线推导，不能反过来当加法器的位宽依据
-          if (target && target.type !== 'merge') consumers.push(portWidth(target, wire.to.port))
+          if (target && target.type !== 'merge') consumers.push(portWidth(target, wire.to.port, modules))
         }
         const candidates = operands.length ? operands : consumers
         if (!candidates.length || candidates.includes(currentWidth)) continue
@@ -229,7 +240,7 @@ export function syncWidths(nodes: CircuitNode[], wires: Wire[]): boolean {
       }
     }
 
-    if (pruneMismatchedWires(nodes, wires)) {
+    if (pruneMismatchedWires(nodes, wires, modules)) {
       changed = true
       updates = 0
       indexWires()

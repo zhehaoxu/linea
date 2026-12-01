@@ -1,5 +1,6 @@
-import type { Bit, CircuitNode, NodeType, Signal, Wire } from '../types'
+import type { Bit, CircuitNode, ModuleDefinition, NodeType, Signal, Wire } from '../types'
 import { computeMergeLayout, maskOf, mergeInputs, nodeSlices, nodeSpec, nodeWidth, type NodeSpec } from './specs'
+import { flattenCircuit, hasModuleInstances, projectSimulation } from './modules'
 import { parseSliceText } from './slices'
 
 export interface Simulation {
@@ -293,8 +294,21 @@ function simulateWithGraph(
   }
 }
 
-export function simulate(nodes: CircuitNode[], wires: Wire[], runtime: Runtime, time: number): Simulation {
+function simulateFlat(nodes: CircuitNode[], wires: Wire[], runtime: Runtime, time: number): Simulation {
   return simulateWithGraph(nodes, wires, runtime, time).result
+}
+
+export function simulate(
+  nodes: CircuitNode[],
+  wires: Wire[],
+  runtime: Runtime,
+  time: number,
+  modules: ModuleDefinition[] = [],
+): Simulation {
+  if (!hasModuleInstances(nodes)) return simulateFlat(nodes, wires, runtime, time)
+  const flattened = flattenCircuit(nodes, wires, modules)
+  const result = simulateFlat(flattened.nodes, flattened.wires, runtime, time)
+  return projectSimulation(result, flattened, nodes, wires)
 }
 
 function updateSequentialNode(node: CircuitNode, runtime: Runtime, result: Simulation): boolean {
@@ -367,7 +381,7 @@ function syncOutputs(nodeId: string, graph: SimulationGraph, result: Simulation,
   }
 }
 
-export function advance(
+function advanceFlat(
   nodes: CircuitNode[],
   wires: Wire[],
   runtime: Runtime,
@@ -437,4 +451,17 @@ export function advance(
     affected = nextAffected
   }
   return result
+}
+
+export function advance(
+  nodes: CircuitNode[],
+  wires: Wire[],
+  runtime: Runtime,
+  time: number,
+  modules: ModuleDefinition[] = [],
+): Simulation {
+  if (!hasModuleInstances(nodes)) return advanceFlat(nodes, wires, runtime, time)
+  const flattened = flattenCircuit(nodes, wires, modules)
+  const result = advanceFlat(flattened.nodes, flattened.wires, runtime, time)
+  return projectSimulation(result, flattened, nodes, wires)
 }
