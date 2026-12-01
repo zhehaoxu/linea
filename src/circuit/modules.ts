@@ -57,6 +57,7 @@ export function flattenCircuit(
   modules: ModuleDefinition[],
 ): FlattenedCircuit {
   const definitions = new Map(modules.map(definition => [definition.id, definition]))
+  const rootNodeById = new Map(nodes.map(node => [node.id, node]))
   const flatNodes: CircuitNode[] = []
   const flatWires: Wire[] = []
   const rootNodes = new Map<string, string>()
@@ -149,8 +150,8 @@ export function flattenCircuit(
   }
 
   for (const wire of wires) {
-    const fromNode = nodes.find(node => node.id === wire.from.nodeId)
-    const toNode = nodes.find(node => node.id === wire.to.nodeId)
+    const fromNode = rootNodeById.get(wire.from.nodeId)
+    const toNode = rootNodeById.get(wire.to.nodeId)
     if (!fromNode || !toNode) continue
     const source = outputSource(fromNode, wire.from.port)
     if (!source) continue
@@ -175,21 +176,25 @@ function inputValueAt(result: Simulation, end: WireEnd | undefined): Signal {
   return end ? (result.ins.get(`${end.nodeId}:${end.port}`) ?? 0n) : 0n
 }
 
+function signalsByNode(signals: Map<string, Signal>): Map<string, [string, Signal][]> {
+  const indexed = new Map<string, [string, Signal][]>()
+  for (const [key, value] of signals) {
+    const separator = key.lastIndexOf(':')
+    if (separator < 0) continue
+    const nodeId = key.slice(0, separator)
+    const list = indexed.get(nodeId)
+    if (list) list.push([key.slice(separator + 1), value])
+    else indexed.set(nodeId, [[key.slice(separator + 1), value]])
+  }
+  return indexed
+}
+
 function copySignals(
-  result: Simulation,
-  flatNodeId: string,
+  source: [string, Signal][],
   originalNodeId: string,
-  ins: Map<string, Signal>,
-  outs: Map<string, Signal>,
+  target: Map<string, Signal>,
 ): void {
-  const inPrefix = `${flatNodeId}:`
-  const outPrefix = `${flatNodeId}:`
-  for (const [key, value] of result.ins) {
-    if (key.startsWith(inPrefix)) ins.set(`${originalNodeId}${key.slice(flatNodeId.length)}`, value)
-  }
-  for (const [key, value] of result.outs) {
-    if (key.startsWith(outPrefix)) outs.set(`${originalNodeId}${key.slice(flatNodeId.length)}`, value)
-  }
+  for (const [port, value] of source) target.set(`${originalNodeId}:${port}`, value)
 }
 
 export function projectSimulation(
@@ -200,10 +205,14 @@ export function projectSimulation(
 ): Simulation {
   const ins = new Map<string, Signal>()
   const outs = new Map<string, Signal>()
+  const insByNode = signalsByNode(result.ins)
+  const outsByNode = signalsByNode(result.outs)
   for (const node of nodes) {
     if (node.type !== 'module') {
       const flatId = flattened.rootNodes.get(node.id)
-      if (flatId) copySignals(result, flatId, node.id, ins, outs)
+      if (!flatId) continue
+      copySignals(insByNode.get(flatId) ?? [], node.id, ins)
+      copySignals(outsByNode.get(flatId) ?? [], node.id, outs)
       continue
     }
     const instance = flattened.modules.get(node.id)

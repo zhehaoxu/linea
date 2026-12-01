@@ -121,6 +121,25 @@ describe('hierarchical simulation', () => {
     expect(result.wires.get('wa')).toBe(1n)
   })
 
+  it('keeps cached module topology in sync with body switch values', () => {
+    const definition: ModuleDefinition = {
+      id: 'constant-bit',
+      name: 'ConstantBit',
+      ports: [
+        { id: 'out', name: 'OUT', dir: 'out', width: 1, source: { nodeId: 'source', port: 'out' } },
+      ],
+      body: { nodes: [node('source', 'switch')], wires: [], groups: [], folds: [] },
+    }
+    const instance: CircuitNode = { id: 'bit', type: 'module', moduleId: definition.id, x: 0, y: 0, value: 0 }
+    const runtime = createRuntime()
+
+    expect(value(simulate([instance], [], runtime, 0, [definition]), 'bit:out')).toBe(0n)
+    definition.body.nodes[0].value = 1
+    expect(value(simulate([instance], [], runtime, 1, [definition]), 'bit:out')).toBe(1n)
+    definition.body.nodes[0].x = 500
+    expect(value(simulate([instance], [], runtime, 2, [definition]), 'bit:out')).toBe(1n)
+  })
+
   it('keeps two module instances electrically independent', () => {
     const definition = fullAdderModule()
     const first: CircuitNode = { id: 'fa1', type: 'module', moduleId: definition.id, x: 200, y: 0, value: 0 }
@@ -352,6 +371,28 @@ describe('module store workflow', () => {
     expect(store.circuit.modules[0].body.nodes).toHaveLength(3)
   })
 
+  it('does not cut protected boundary nodes or replace the clipboard', async () => {
+    const { store } = await createHalfAdderSelection()
+    const definition = store.encapsulateSelection('HalfAdder')!
+    const instance = store.circuit.nodes.find(node => node.type === 'module')!
+    store.circuit.selection = { nodes: [instance.id], wires: [] }
+    store.copySelection()
+    expect(store.clipboardState.hasData).toBe(true)
+
+    expect(store.enterModule(definition.id)).toBe(true)
+    const boundary = store.circuit.nodes[0]
+    store.circuit.selection = { nodes: [boundary.id], wires: [] }
+    store.cutSelection()
+    store.deleteSelection()
+    expect(store.circuit.nodes.map(node => node.id)).toContain(boundary.id)
+    expect(store.clipboardState.hasData).toBe(true)
+
+    expect(store.exitModule()).toBe(true)
+    const rootNodeCount = store.circuit.nodes.length
+    store.pasteClipboard()
+    expect(store.circuit.nodes).toHaveLength(rootNodeCount + 1)
+  })
+
   it('renames a shared module and its ports across instances with undo and persistence', async () => {
     const { store } = await createHalfAdderSelection()
     const definition = store.encapsulateSelection('HalfAdder')!
@@ -415,6 +456,54 @@ describe('module store workflow', () => {
 
     const definition = store.encapsulateSelection('HalfAdder')
     expect(preview?.ports).toEqual(definition?.ports)
+  })
+
+  it('rejects encapsulation when inferred ports exceed the persisted limit', async () => {
+    const store = await loadStore()
+    const selected: string[] = []
+    for (let index = 0; index < 65; index += 1) {
+      const source = store.addNode('switch', 0, index * 80)
+      const gate = store.addNode('not', 120, index * 80)
+      expect(store.connect({ nodeId: source.id, port: 'out' }, { nodeId: gate.id, port: 'a' })).toBe(true)
+      selected.push(gate.id)
+    }
+    store.circuit.selection = { nodes: selected, wires: [] }
+    const before = JSON.stringify(store.exportCircuitData())
+
+    expect(store.canEncapsulateSelection()).toBe(false)
+    expect(store.previewEncapsulation('TooWide')).toBeNull()
+    expect(store.encapsulateSelection('TooWide')).toBeNull()
+    expect(JSON.stringify(store.exportCircuitData())).toBe(before)
+  })
+
+  it('rejects encapsulation when remapped groups would overlap', async () => {
+    const { store, a, b, xor, and, sum, carry } = await createHalfAdderSelection()
+    store.circuit.groups = [
+      { id: 'g1', nodes: [a.id, b.id, xor.id] },
+      { id: 'g2', nodes: [and.id, sum.id, carry.id] },
+    ]
+    store.circuit.selection = { nodes: [b.id, xor.id, and.id, sum.id], wires: [] }
+    const before = JSON.stringify(store.exportCircuitData())
+
+    expect(store.canEncapsulateSelection()).toBe(false)
+    expect(store.previewEncapsulation('HalfAdder')).toBeNull()
+    expect(store.encapsulateSelection('HalfAdder')).toBeNull()
+    expect(JSON.stringify(store.exportCircuitData())).toBe(before)
+  })
+
+  it('rejects encapsulation when remapped folds would overlap', async () => {
+    const { store, a, b, xor, and, sum, carry } = await createHalfAdderSelection()
+    store.circuit.folds = [
+      { id: 'f1', nodes: [a.id, b.id, xor.id] },
+      { id: 'f2', nodes: [and.id, sum.id, carry.id] },
+    ]
+    store.circuit.selection = { nodes: [b.id, xor.id, and.id, sum.id], wires: [] }
+    const before = JSON.stringify(store.exportCircuitData())
+
+    expect(store.canEncapsulateSelection()).toBe(false)
+    expect(store.previewEncapsulation('HalfAdder')).toBeNull()
+    expect(store.encapsulateSelection('HalfAdder')).toBeNull()
+    expect(JSON.stringify(store.exportCircuitData())).toBe(before)
   })
 
   it('preserves partially selected groups and folds across encapsulation', async () => {
@@ -488,6 +577,45 @@ describe('module store workflow', () => {
     const data = store.exportCircuitData()
     const parsed = parseCircuit(serializeCircuit(data.nodes, data.wires, data.groups ?? [], data.folds ?? [], data.modules ?? []))
     expect(parsed.modules?.map(module => module.id)).toEqual([definition.id])
+  })
+
+  it('clears stale clipboard wiring when another circuit is imported', async () => {
+    const { store } = await createHalfAdderSelection()
+    const definition = store.encapsulateSelection('HalfAdder')!
+    const first = store.circuit.nodes.find(node => node.type === 'module')!
+    const second = store.addModuleInstance(definition.id, 400, 0)!
+    expect(store.connect(
+      { nodeId: first.id, port: 'out0' },
+      { nodeId: second.id, port: 'in0' },
+    )).toBe(true)
+    store.circuit.selection = { nodes: [first.id, second.id], wires: [] }
+    store.copySelection()
+    expect(store.clipboardState.hasData).toBe(true)
+
+    const replacement: ModuleDefinition = {
+      ...definition,
+      ports: definition.ports.map(port => port.id === 'out0' ? { ...port, id: 'renamedOut' } : port),
+    }
+    store.importCircuit({
+      nodes: [],
+      wires: [],
+      groups: [],
+      folds: [],
+      modules: [replacement],
+    })
+
+    expect(store.clipboardState.hasData).toBe(false)
+    store.pasteClipboard()
+    expect(store.circuit.nodes).toEqual([])
+    expect(store.circuit.wires).toEqual([])
+    const data = store.exportCircuitData()
+    expect(() => parseCircuit(serializeCircuit(
+      data.nodes,
+      data.wires,
+      data.groups ?? [],
+      data.folds ?? [],
+      data.modules ?? [],
+    ))).not.toThrow()
   })
 
   it('adds root-only module instances and exports the full hierarchy', async () => {

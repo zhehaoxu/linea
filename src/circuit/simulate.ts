@@ -1,6 +1,6 @@
 import type { Bit, CircuitNode, ModuleDefinition, NodeType, Signal, Wire } from '../types'
 import { computeMergeLayout, maskOf, mergeInputs, nodeSlices, nodeSpec, nodeWidth, type NodeSpec } from './specs'
-import { flattenCircuit, hasModuleInstances, projectSimulation } from './modules'
+import { flattenCircuit, hasModuleInstances, projectSimulation, type FlattenedCircuit } from './modules'
 import { parseSliceText } from './slices'
 
 export interface Simulation {
@@ -16,6 +16,7 @@ export interface Runtime {
   srQ: Record<string, Bit>
   prevClk: Record<string, Bit>
   lastOuts: Record<string, Signal>
+  topology?: RuntimeTopology
 }
 
 export function createRuntime(): Runtime {
@@ -59,6 +60,59 @@ interface SimulationGraph {
   incoming: Map<string, Wire>
   outgoing: Map<string, Wire[]>
   specs: Map<string, NodeSpec>
+}
+
+interface RuntimeTopology {
+  key: string
+  nodes: CircuitNode[]
+  wires: Wire[]
+  graph: SimulationGraph
+  flattened?: FlattenedCircuit
+}
+
+function nodeTopologyKey(node: CircuitNode): string {
+  return JSON.stringify([node.id, node.type, node.value, node.freq ?? 1, node.moduleId ?? null, node.params ?? null])
+}
+
+function wireTopologyKey(wire: Wire): string {
+  return JSON.stringify([wire.id, wire.from, wire.to])
+}
+
+function topologyKey(nodes: CircuitNode[], wires: Wire[], modules: ModuleDefinition[]): string {
+  const rootNodes = nodes.map(nodeTopologyKey)
+  const rootWires = wires.map(wireTopologyKey)
+  const moduleBodies = hasModuleInstances(nodes)
+    ? modules.map(module => JSON.stringify([
+        module.id,
+        module.ports.map(port => port.dir === 'in'
+          ? [port.id, port.dir, port.width, port.targets]
+          : [port.id, port.dir, port.width, port.source]),
+        module.body.nodes.map(nodeTopologyKey),
+        module.body.wires.map(wireTopologyKey),
+      ]))
+    : []
+  return JSON.stringify([rootNodes, rootWires, moduleBodies])
+}
+
+function runtimeTopology(
+  nodes: CircuitNode[],
+  wires: Wire[],
+  modules: ModuleDefinition[],
+  runtime: Runtime,
+): RuntimeTopology {
+  const key = topologyKey(nodes, wires, modules)
+  if (runtime.topology?.key === key) return runtime.topology
+  const flattened = hasModuleInstances(nodes) ? flattenCircuit(nodes, wires, modules) : undefined
+  const flatNodes = flattened?.nodes ?? nodes
+  const flatWires = flattened?.wires ?? wires
+  runtime.topology = {
+    key,
+    nodes: flatNodes,
+    wires: flatWires,
+    graph: buildGraph(flatNodes, flatWires),
+    flattened,
+  }
+  return runtime.topology
 }
 
 function buildGraph(nodes: CircuitNode[], wires: Wire[]): SimulationGraph {
@@ -148,8 +202,8 @@ function simulateWithGraph(
   wires: Wire[],
   runtime: Runtime,
   time: number,
+  graph: SimulationGraph = buildGraph(nodes, wires),
 ): { result: Simulation; graph: SimulationGraph } {
-  const graph = buildGraph(nodes, wires)
   const { nodeById, incoming, specs } = graph
 
   const ins = new Map<string, Signal>()
@@ -294,10 +348,6 @@ function simulateWithGraph(
   }
 }
 
-function simulateFlat(nodes: CircuitNode[], wires: Wire[], runtime: Runtime, time: number): Simulation {
-  return simulateWithGraph(nodes, wires, runtime, time).result
-}
-
 export function simulate(
   nodes: CircuitNode[],
   wires: Wire[],
@@ -305,10 +355,11 @@ export function simulate(
   time: number,
   modules: ModuleDefinition[] = [],
 ): Simulation {
-  if (!hasModuleInstances(nodes)) return simulateFlat(nodes, wires, runtime, time)
-  const flattened = flattenCircuit(nodes, wires, modules)
-  const result = simulateFlat(flattened.nodes, flattened.wires, runtime, time)
-  return projectSimulation(result, flattened, nodes, wires)
+  const topology = runtimeTopology(nodes, wires, modules, runtime)
+  const result = simulateWithGraph(topology.nodes, topology.wires, runtime, time, topology.graph).result
+  return topology.flattened
+    ? projectSimulation(result, topology.flattened, nodes, wires)
+    : result
 }
 
 function updateSequentialNode(node: CircuitNode, runtime: Runtime, result: Simulation): boolean {
@@ -386,8 +437,9 @@ function advanceFlat(
   wires: Wire[],
   runtime: Runtime,
   time: number,
+  graph: SimulationGraph,
 ): Simulation {
-  const { result, graph } = simulateWithGraph(nodes, wires, runtime, time)
+  const { result } = simulateWithGraph(nodes, wires, runtime, time, graph)
   const sequential = nodes.filter(node => SEQUENTIAL_TYPES.has(node.type))
   if (!sequential.length) return result
 
@@ -460,8 +512,9 @@ export function advance(
   time: number,
   modules: ModuleDefinition[] = [],
 ): Simulation {
-  if (!hasModuleInstances(nodes)) return advanceFlat(nodes, wires, runtime, time)
-  const flattened = flattenCircuit(nodes, wires, modules)
-  const result = advanceFlat(flattened.nodes, flattened.wires, runtime, time)
-  return projectSimulation(result, flattened, nodes, wires)
+  const topology = runtimeTopology(nodes, wires, modules, runtime)
+  const result = advanceFlat(topology.nodes, topology.wires, runtime, time, topology.graph)
+  return topology.flattened
+    ? projectSimulation(result, topology.flattened, nodes, wires)
+    : result
 }

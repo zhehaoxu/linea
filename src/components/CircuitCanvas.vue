@@ -55,7 +55,7 @@ import {
   ungroupSelection,
 } from '../circuit/store'
 import type { AlignEdge } from '../circuit/store'
-import { NODE_SPECS, DEFAULT_WIDTH, MAX_WIDTH, clampWidth, constRadix, displayInputMode, formatConstValue, mergeInputs, mergeWidth, nodeFrame, nodeSlices, nodeSpec, portPointOf, portWidth, textMetrics, wirePath } from '../circuit/specs'
+import { NODE_SPECS, DEFAULT_WIDTH, MAX_WIDTH, clampWidth, constRadix, displayInputMode, formatConstValue, mergeInputs, mergeWidth, nodeFrame, nodeSlices, nodeSpec, portPointOf, portWidth, textMetrics, wirePath, type NodeSpec } from '../circuit/specs'
 import { findSliceError, MAX_PORTS, nextPortId, parseSliceText, type SliceError } from '../circuit/slices'
 import { sliceLimit } from '../circuit/widths'
 import { advance, createRuntime, simulate, type Simulation } from '../circuit/simulate'
@@ -247,26 +247,21 @@ const menuItems = computed<MenuItem[]>(() => {
   const targetNode = isNode ? nodeById.value.get(target.id) : null
   const hasNodes = (circuit.selection?.nodes.length ?? 0) > 0
   const hasWires = (circuit.selection?.wires.length ?? 0) > 0
+  const hasDeletableNodes = (circuit.selection?.nodes ?? []).some(id => !isBoundaryNode(id))
   const unfolding = selectionCollapse.value === 'expand' || Boolean(contextFoldTarget.value)
   const canCollapse = Boolean(selectionCollapse.value) || Boolean(contextFoldTarget.value)
+  const ungrouping = canUngroupSelection.value && !canGroupSelection.value
   return [
     {
-      id: 'group',
-      label: t('menu.group'),
-      icon: 'group',
-      disabled: !isNode || !canGroupSelection.value,
-    },
-    {
-      id: 'ungroup',
-      label: t('menu.ungroup'),
-      icon: 'ungroup',
-      disabled: !isNode || !canUngroupSelection.value,
+      id: ungrouping ? 'ungroup' : 'group',
+      label: ungrouping ? t('menu.ungroup') : t('menu.group'),
+      icon: ungrouping ? 'ungroup' : 'group',
+      disabled: !isNode || (!canGroupSelection.value && !canUngroupSelection.value),
     },
     {
       id: 'encapsulate',
       label: t('menu.encapsulate'),
       icon: 'module',
-      separatorBefore: true,
       disabled: !isNode || !canEncapsulateSelection(),
     },
     {
@@ -279,6 +274,7 @@ const menuItems = computed<MenuItem[]>(() => {
       id: 'align',
       label: t('menu.align'),
       icon: 'align',
+      separatorBefore: true,
       disabled: !canAlign.value,
     },
     {
@@ -300,7 +296,7 @@ const menuItems = computed<MenuItem[]>(() => {
       icon: 'cut',
       shortcut: `${modLabel}X`,
       separatorBefore: true,
-      disabled: !isNode || !hasNodes,
+      disabled: !isNode || !hasDeletableNodes,
     },
     {
       id: 'copy',
@@ -329,8 +325,7 @@ const menuItems = computed<MenuItem[]>(() => {
       icon: 'delete',
       shortcut: 'Del',
       danger: true,
-      separatorBefore: true,
-      disabled: isWire ? !hasWires : !isNode || !hasNodes,
+      disabled: isWire ? !hasWires : !isNode || (!hasDeletableNodes && !hasWires),
     },
   ]
 })
@@ -353,15 +348,20 @@ const renameValue = ref('')
 const renameRef = ref<HTMLInputElement | null>(null)
 
 const moduleDialogOpen = ref(false)
+const moduleDialogRef = ref<HTMLFormElement | null>(null)
+const moduleDialogReturnNodeId = ref<string | null>(null)
 const moduleName = ref('')
 const modulePortNames = ref<Record<string, string>>({})
 const moduleNameRef = ref<HTMLInputElement | null>(null)
+const scopeBackRef = ref<HTMLButtonElement | null>(null)
+const moduleReturnFocusId = ref<string | null>(null)
 const modulePreview = computed(() => moduleDialogOpen.value ? previewEncapsulation(moduleName.value) : null)
 const currentModule = computed(() => activeModule())
 
 function openModuleDialog() {
   if (!canEncapsulateSelection()) return
   const preview = previewEncapsulation()
+  moduleDialogReturnNodeId.value = circuit.selection?.nodes[0] ?? null
   modulePortNames.value = Object.fromEntries((preview?.ports ?? []).map(port => [port.id, port.name]))
   moduleName.value = 'Module'
   moduleDialogOpen.value = true
@@ -371,8 +371,28 @@ function openModuleDialog() {
   })
 }
 
+function onModuleDialogKeydown(ev: KeyboardEvent) {
+  if (ev.key !== 'Tab') return
+  const focusable = [...(moduleDialogRef.value?.querySelectorAll<HTMLElement>(
+    'input:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])',
+  ) ?? [])].filter(element => element.offsetParent !== null)
+  const first = focusable[0]
+  const last = focusable[focusable.length - 1]
+  if (!first || !last) return
+  if (ev.shiftKey && document.activeElement === first) {
+    ev.preventDefault()
+    last.focus()
+  } else if (!ev.shiftKey && document.activeElement === last) {
+    ev.preventDefault()
+    first.focus()
+  }
+}
+
 function closeModuleDialog() {
+  const returnNodeId = moduleDialogReturnNodeId.value
   moduleDialogOpen.value = false
+  if (returnNodeId) restoreNodeFocus(returnNodeId)
+  else nextTick(() => stage.value?.focus({ preventScroll: true }))
 }
 
 function confirmModule() {
@@ -380,7 +400,8 @@ function confirmModule() {
   if (!name) return
   const module = encapsulateSelection(name, modulePortNames.value)
   if (!module) return
-  moduleDialogOpen.value = false
+  moduleDialogReturnNodeId.value = circuit.selection?.nodes[0] ?? null
+  closeModuleDialog()
   fitView()
 }
 
@@ -388,15 +409,21 @@ function editTargetModule(target: MenuTarget) {
   if (target.kind !== 'node') return
   const node = nodeById.value.get(target.id)
   if (!node || node.type !== 'module' || !node.moduleId) return
+  moduleReturnFocusId.value = node.id
   if (enterModule(node.moduleId)) {
     circuit.selection = null
     fitView()
+    nextTick(() => scopeBackRef.value?.focus({ preventScroll: true }))
   }
 }
 
 function leaveModule() {
   if (!exitModule()) return
+  const returnNodeId = moduleReturnFocusId.value
+  moduleReturnFocusId.value = null
   fitView()
+  if (returnNodeId) restoreNodeFocus(returnNodeId)
+  else nextTick(() => stage.value?.focus({ preventScroll: true }))
 }
 
 const propsOpen = ref(false)
@@ -711,16 +738,21 @@ function openMenu(x: number, y: number, target: MenuTarget) {
   alignOpen.value = false
   nextTick(() => {
     placeMenu()
-    menuEl.value?.querySelector<HTMLButtonElement>(':scope > .ctx-item:not(:disabled)')?.focus({ preventScroll: true })
+    const firstItem = menuEl.value?.querySelector<HTMLButtonElement>(':scope > .ctx-item:not(:disabled)')
+    ;(firstItem ?? menuEl.value)?.focus({ preventScroll: true })
   })
 }
 
 function closeMenu(restoreFocus = true) {
   if (!menu.value) return
+  const target = menu.value.target
   alignOpen.value = false
   menu.value = null
   if (restoreFocus) {
-    nextTick(() => stage.value?.focus({ preventScroll: true }))
+    nextTick(() => {
+      if (target.kind === 'node') restoreNodeFocus(target.id)
+      else stage.value?.focus({ preventScroll: true })
+    })
   }
 }
 
@@ -846,7 +878,8 @@ function onCanvasMenu(ev: MouseEvent) {
 function runMenu(action: MenuAction) {
   const target = menu.value?.target
   const contextFold = contextFoldTarget.value
-  closeMenu()
+  const managesFocus = action === 'encapsulate' || action === 'editModule' || action === 'rename'
+  closeMenu(!managesFocus)
   if (!target) return
   if (action === 'group') groupSelection()
   else if (action === 'ungroup') ungroupSelection()
@@ -1031,7 +1064,7 @@ function activateNode(id: string) {
   const node = nodeById.value.get(id)
   if (node?.type === 'switch') toggleNode(id)
   else if (node?.type === 'clock') cycleClockFreq(id)
-  else if (node?.type === 'text') beginEdit(id)
+  else if (node?.type === 'text' || node?.type === 'module') beginEdit(id)
 }
 
 function toggleNodeSelection(id: string) {
@@ -1506,7 +1539,7 @@ function addModuleCenter(moduleId: string) {
 }
 
 function onKey(ev: KeyboardEvent) {
-  if (ev.isComposing || ev.keyCode === 229) return
+  if (ev.isComposing || ev.keyCode === 229 || moduleDialogOpen.value) return
   const keyTarget = ev.target as HTMLElement | null
   const editable = keyTarget?.closest(
     'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
@@ -1545,6 +1578,21 @@ function onKey(ev: KeyboardEvent) {
     return
   }
   if (editable) return
+  if (ev.key === 'ContextMenu' || (ev.shiftKey && ev.key.toLowerCase() === 'f10')) {
+    const nodeElement = keyTarget?.closest?.('.node')
+    const id = nodeElement?.getAttribute('data-id')
+    if (!nodeElement || !id) return
+    ev.preventDefault()
+    const rect = nodeElement.getBoundingClientRect()
+    onNodeMenu({
+      id,
+      event: new MouseEvent('contextmenu', {
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + rect.height / 2,
+      }),
+    })
+    return
+  }
   if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'a') {
     ev.preventDefault()
     selectAll()
@@ -1669,7 +1717,12 @@ function beginEdit(id: string) {
   const node = circuit.nodes.find(item => item.id === id)
   if (!node) return
   if (node.type === 'module') {
-    if (node.moduleId && enterModule(node.moduleId)) fitView()
+    if (!node.moduleId) return
+    moduleReturnFocusId.value = node.id
+    if (enterModule(node.moduleId)) {
+      fitView()
+      nextTick(() => scopeBackRef.value?.focus({ preventScroll: true }))
+    }
     return
   }
   if (node.type !== 'text') return
@@ -2237,18 +2290,51 @@ interface NodeSignals {
   outs: Record<string, Signal>
 }
 
+interface NodeSpecCacheEntry {
+  key: string
+  spec: NodeSpec
+}
+
+let specCache = new Map<string, NodeSpecCacheEntry>()
+
+const nodeSpecs = computed(() => {
+  let changed = circuit.nodes.length !== specCache.size || circuit.nodes.some(node => !specCache.has(node.id))
+  const next = new Map<string, NodeSpecCacheEntry>()
+  for (const node of circuit.nodes) {
+    const definition = node.type === 'module' && node.moduleId
+      ? circuit.modules.find(module => module.id === node.moduleId)
+      : undefined
+    const key = JSON.stringify([
+      node.type,
+      node.params ?? null,
+      node.moduleId ?? null,
+      definition?.name ?? null,
+      definition?.ports.map(port => [port.id, port.dir, port.name, port.width]) ?? null,
+    ])
+    const previous = specCache.get(node.id)
+    if (previous?.key === key) next.set(node.id, previous)
+    else {
+      changed = true
+      next.set(node.id, { key, spec: nodeSpec(node, circuit.modules) })
+    }
+  }
+  if (changed) specCache = next
+  return specCache
+})
+
 let signalCache = new Map<string, NodeSignals>()
 
 const nodeSignals = computed(() => {
   const current = sim.value
   const nodes = circuit.nodes
+  const specs = nodeSpecs.value
   let changed =
     nodes.length !== signalCache.size || nodes.some(node => !signalCache.has(node.id))
 
   const next = new Map<string, NodeSignals>()
   for (const node of nodes) {
     const previous = signalCache.get(node.id)
-    const spec = nodeSpec(node, circuit.modules)
+    const spec = specs.get(node.id)!.spec
     const ins: Record<string, Signal> = {}
     const outs: Record<string, Signal> = {}
     if (current) {
@@ -2564,8 +2650,10 @@ defineExpose({
 
     <button
       v-if="isModuleScope() && currentModule"
+      ref="scopeBackRef"
       class="scope-back"
       type="button"
+      :inert="moduleDialogOpen"
       :aria-label="t('module.back')"
       :title="t('module.back')"
       @click="leaveModule"
@@ -2582,6 +2670,7 @@ defineExpose({
       ref="editorRef"
       v-model="editValue"
       class="text-editor"
+      :inert="moduleDialogOpen"
       spellcheck="false"
       wrap="off"
       :style="{
@@ -2604,6 +2693,7 @@ defineExpose({
       ref="renameRef"
       v-model="renameValue"
       class="card-rename"
+      :inert="moduleDialogOpen"
       type="text"
       maxlength="24"
       spellcheck="false"
@@ -2633,11 +2723,13 @@ defineExpose({
 
     <div v-if="moduleDialogOpen" class="dialog-backdrop" @pointerdown.self="closeModuleDialog">
       <form
+        ref="moduleDialogRef"
         class="module-dialog"
         role="dialog"
         aria-modal="true"
         :aria-label="t('menu.encapsulate')"
         @submit.prevent="confirmModule"
+        @keydown="onModuleDialogKeydown"
         @keydown.esc.stop.prevent="closeModuleDialog"
       >
         <h2>{{ t('menu.encapsulate') }}</h2>
@@ -2704,7 +2796,7 @@ defineExpose({
       </form>
     </div>
 
-    <div class="props-dock" :class="{ open: propsOpen }">
+    <div class="props-dock" :class="{ open: propsOpen }" :inert="moduleDialogOpen">
       <button
         ref="propsTabRef"
         type="button"
@@ -2965,6 +3057,7 @@ defineExpose({
           ref="menuEl"
           class="ctx-menu"
           role="menu"
+          tabindex="-1"
           :aria-label="t('menu.actions')"
           :style="{ left: `${menuPos.left}px`, top: `${menuPos.top}px` }"
           @pointerdown.stop

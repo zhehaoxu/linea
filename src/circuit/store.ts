@@ -548,21 +548,59 @@ function uniquePortName(raw: string, used: Set<string>, fallback: string): strin
   return name
 }
 
-export function canEncapsulateSelection(): boolean {
-  if (circuit.scopePath.length) return false
+function encapsulationSelection(): Set<string> | null {
+  if (circuit.scopePath.length) return null
   const selection = circuit.selection
-  if (!selection?.nodes.length) return false
+  if (!selection?.nodes.length) return null
   const selected = new Set(selection.nodes)
   const nodes = circuit.nodes.filter(node => selected.has(node.id))
-  return nodes.length > 0 && nodes.every(node => node.type !== 'module')
+  return nodes.length > 0 && nodes.every(node => node.type !== 'module') ? selected : null
+}
+
+function encapsulationPortCount(selected: Set<string>): number {
+  const sources = new Set<string>()
+  for (const wire of circuit.wires) {
+    if (selected.has(wire.from.nodeId) !== selected.has(wire.to.nodeId)) {
+      sources.add(`${wire.from.nodeId}:${wire.from.port}`)
+    }
+  }
+  return sources.size
+}
+
+function canRemapStructures(structures: { nodes: string[] }[], selected: Set<string>): boolean {
+  const used = new Set<string | symbol>()
+  const replacement = Symbol()
+  for (const item of structures) {
+    if (item.nodes.every(id => selected.has(id))) continue
+    const nodes = new Set(item.nodes.map(id => selected.has(id) ? replacement : id))
+    if (nodes.size < 2) continue
+    for (const id of nodes) {
+      if (used.has(id)) return false
+      used.add(id)
+    }
+  }
+  return true
+}
+
+export function canEncapsulateSelection(): boolean {
+  const selected = encapsulationSelection()
+  return Boolean(
+    selected
+    && encapsulationPortCount(selected) <= MAX_PORTS
+    && canRemapStructures(circuit.groups, selected)
+    && canRemapStructures(circuit.folds, selected),
+  )
 }
 
 function buildEncapsulationPlan(name: string): EncapsulationPlan | null {
-  if (!canEncapsulateSelection()) return null
-  const selection = circuit.selection!
-  const selected = new Set(selection.nodes)
+  const selected = encapsulationSelection()
+  if (
+    !selected
+    || encapsulationPortCount(selected) > MAX_PORTS
+    || !canRemapStructures(circuit.groups, selected)
+    || !canRemapStructures(circuit.folds, selected)
+  ) return null
   const selectedNodes = circuit.nodes.filter(node => selected.has(node.id))
-  if (selectedNodes.some(node => node.type === 'module')) return null
   const nodeById = new Map(circuit.nodes.map(node => [node.id, node]))
   const internalWires = circuit.wires.filter(
     wire => selected.has(wire.from.nodeId) && selected.has(wire.to.nodeId),
@@ -1377,7 +1415,7 @@ export function copySelection() {
 
 export function cutSelection() {
   const selection = circuit.selection
-  if (!selection || !selection.nodes.length) return
+  if (!selection || !selection.nodes.some(id => !isBoundaryNode(id))) return
   copySelection()
   deleteSelection()
 }
@@ -1519,7 +1557,9 @@ export function importCircuit(data: CircuitData) {
   }
   circuit.modules = cloneModules(data.modules ?? [])
   activateScope([])
-  pruneClipboardModules()
+  clipboard = null
+  clipboardState.hasData = false
+  pasteCount = 0
   pruneGroups()
   pruneFolds()
   normalizeWidths()

@@ -90,6 +90,11 @@ function gateArt(type: NodeType): GateArt | null {
 }
 
 const spec = computed(() => nodeSpec(props.node, props.modules))
+const accessibleNodeName = computed(() => {
+  const label = nodeLabel(props.node.type)
+  return props.node.type === 'module' && spec.value.name ? `${spec.value.name} · ${label}` : label
+})
+const moduleDisplayName = computed(() => ellipsize(spec.value.name ?? 'Module', 14))
 const art = computed(() => gateArt(props.node.type))
 const constValue = computed(() =>
   formatConstValue(props.node.params?.value ?? '0', constRadix(props.node)),
@@ -107,9 +112,18 @@ function isOn(value: Signal | undefined): boolean {
   return value !== undefined && value !== 0n
 }
 
+function ellipsize(text: string, maxLength: number): string {
+  const characters = Array.from(text)
+  return characters.length > maxLength ? `${characters.slice(0, maxLength - 1).join('')}…` : text
+}
+
+function modulePinText(label: string | undefined, id: string): string {
+  return label ?? id.toUpperCase()
+}
+
 function pinLabel(id: string, label: string | undefined, dir: 'in' | 'out'): string {
   const port = label ?? id.toUpperCase()
-  return `${nodeLabel(props.node.type)} · ${t(dir === 'in' ? 'pin.input' : 'pin.output', { port })}`
+  return `${accessibleNodeName.value} · ${t(dir === 'in' ? 'pin.input' : 'pin.output', { port })}`
 }
 
 type SegKey = 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g'
@@ -170,7 +184,7 @@ const frame = computed(() => {
     class="node"
     :transform="`translate(${node.x} ${node.y})`"
     :data-id="node.id"
-    :aria-label="nodeLabel(node.type)"
+    :aria-label="accessibleNodeName"
     role="group"
     tabindex="0"
     @pointerdown="emit('bodydown', { id: node.id, event: $event })"
@@ -377,24 +391,35 @@ const frame = computed(() => {
         :height="spec.height"
         rx="10"
       />
-      <text class="module-name" x="64" :y="spec.height / 2" text-anchor="middle" dominant-baseline="central">
-        {{ spec.name ?? 'Module' }}
-      </text>
-      <text
+      <g>
+        <title>{{ spec.name ?? 'Module' }}</title>
+        <text class="module-name" x="64" :y="spec.height / 2" text-anchor="middle" dominant-baseline="central">
+          {{ moduleDisplayName }}
+        </text>
+      </g>
+      <g
         v-for="port in spec.ins"
         :key="`in-label-${port.id}`"
-        class="bit-label module-pin-label"
-        x="7"
-        :y="port.y + 3.2"
-      >{{ port.label }}</text>
-      <text
+      >
+        <title>{{ modulePinText(port.label, port.id) }}</title>
+        <text
+          class="bit-label module-pin-label"
+          x="7"
+          :y="port.y + 3.2"
+        >{{ ellipsize(modulePinText(port.label, port.id), 10) }}</text>
+      </g>
+      <g
         v-for="port in spec.outs"
         :key="`out-label-${port.id}`"
-        class="bit-label module-pin-label"
-        x="121"
-        :y="port.y + 3.2"
-        text-anchor="end"
-      >{{ port.label }}</text>
+      >
+        <title>{{ modulePinText(port.label, port.id) }}</title>
+        <text
+          class="bit-label module-pin-label"
+          x="121"
+          :y="port.y + 3.2"
+          text-anchor="end"
+        >{{ ellipsize(modulePinText(port.label, port.id), 10) }}</text>
+      </g>
     </template>
 
     <template v-else-if="node.type === 'adder'">
@@ -551,7 +576,7 @@ const frame = computed(() => {
       />
     </g>
 
-    <title>{{ nodeLabel(node.type) }}</title>
+    <title>{{ accessibleNodeName }}</title>
   </g>
 </template>
 

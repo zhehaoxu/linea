@@ -99,6 +99,7 @@ async function handleImportFile(ev: Event) {
 
 function onShortcut(ev: KeyboardEvent) {
   if (ev.isComposing || ev.keyCode === 229) return
+  if (document.querySelector('[role="dialog"][aria-modal="true"]')) return
   if (!(ev.metaKey || ev.ctrlKey) || ev.altKey) return
   const target = ev.target as HTMLElement | null
   if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) {
