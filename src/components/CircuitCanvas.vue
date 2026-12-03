@@ -33,6 +33,8 @@ import {
   isModuleScope,
   nudgeSelection,
   pasteClipboard,
+  panelState,
+  checks,
   persistCircuitState,
   previewEncapsulation,
   recordHistory,
@@ -59,6 +61,7 @@ import { NODE_SPECS, DEFAULT_WIDTH, MAX_WIDTH, clampWidth, constRadix, displayIn
 import { findSliceError, MAX_PORTS, nextPortId, parseSliceText, type SliceError } from '../circuit/slices'
 import { sliceLimit } from '../circuit/widths'
 import { advance, createRuntime, simulate, type Simulation } from '../circuit/simulate'
+import type { CheckIssue } from '../circuit/checks'
 import { t, i18n, modLabel, shiftLabel, nodeLabel } from '../i18n'
 import type {
   BasicNodeType,
@@ -190,6 +193,87 @@ const selectedNodeIds = computed(() => new Set(circuit.selection?.nodes ?? []))
 const selectedWireIds = computed(() => new Set(circuit.selection?.wires ?? []))
 const nodeById = computed(() => new Map(circuit.nodes.map(node => [node.id, node])))
 const nodeFrames = computed(() => new Map(circuit.nodes.map(node => [node.id, nodeFrame(node, circuit.modules)])))
+
+interface IssueRing {
+  key: string
+  severity: 'error' | 'warning'
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+interface IssuePortMark {
+  key: string
+  severity: 'error' | 'warning'
+  x: number
+  y: number
+}
+
+/**
+ * 只标注当前作用域的问题，跨模块的问题等定位跳转后再显示。
+ * 检查面板关闭时不标注：搭电路途中几乎每根线都有“未驱动输入”，
+ * 常驻警告会盖住器件本身，检查应当是用户主动发起的动作。
+ */
+const scopedIssues = computed(() => {
+  if (!panelState.check) return []
+  const scopeKey = circuit.scopePath.join('/')
+  return checks.value.filter(issue => issue.scope.join('/') === scopeKey)
+})
+
+const issueMarks = computed(() => {
+  const ports: IssuePortMark[] = []
+  const rings = new Map<string, IssueRing>()
+  for (const issue of scopedIssues.value) {
+    if (issue.port) {
+      const node = nodeById.value.get(issue.nodeIds[0])
+      const point = node ? portPointOf(node, issue.port, circuit.modules) : null
+      if (!point) continue
+      ports.push({ key: issue.id, severity: issue.severity, x: point.x, y: point.y })
+      continue
+    }
+    for (const id of issue.nodeIds) {
+      if (rings.has(id)) continue
+      const node = nodeById.value.get(id)
+      if (!node) continue
+      const frame = nodeFrame(node, circuit.modules)
+      rings.set(id, { key: `issue-${id}`, severity: issue.severity, ...frame })
+    }
+  }
+  return { ports, rings: [...rings.values()] }
+})
+const previewedIssue = ref<CheckIssue | null>(null)
+
+watch(
+  () => panelState.check,
+  open => {
+    if (!open) previewedIssue.value = null
+  },
+)
+
+/** 悬停或键盘聚焦问题行时，在当前作用域预览对应器件与端口 */
+const previewMarks = computed(() => {
+  const issue = previewedIssue.value
+  if (!issue || !panelState.check) return { ports: [], rings: [] }
+  if (issue.scope.join('/') !== circuit.scopePath.join('/')) return { ports: [], rings: [] }
+  const ports: IssuePortMark[] = []
+  const rings: IssueRing[] = []
+  for (const id of issue.nodeIds) {
+    const node = nodeById.value.get(id)
+    if (!node) continue
+    rings.push({ key: `preview-${id}`, severity: issue.severity, ...nodeFrame(node, circuit.modules) })
+  }
+  if (issue.port) {
+    const node = nodeById.value.get(issue.nodeIds[0])
+    const point = node ? portPointOf(node, issue.port, circuit.modules) : null
+    if (point) ports.push({ key: `preview-port-${issue.id}`, severity: issue.severity, ...point })
+  }
+  return { ports, rings }
+})
+
+function previewIssue(issue: CheckIssue | null) {
+  previewedIssue.value = issue
+}
 const groupByNode = computed(() => {
   const map = new Map<string, CircuitGroup>()
   for (const group of circuit.groups) {
@@ -427,6 +511,9 @@ function leaveModule() {
 }
 
 const propsOpen = ref(false)
+watch(propsOpen, value => {
+  panelState.props = value
+})
 const propsTabRef = ref<HTMLButtonElement | null>(null)
 const propsWidth = ref(DEFAULT_WIDTH)
 const propsValue = ref('0')
@@ -1497,6 +1584,54 @@ function fitToContent() {
   fitView()
 }
 
+/** 把指定器件的包围盒居中显示，用于检查面板的定位跳转 */
+function focusNodes(ids: string[]) {
+  const rect = stage.value?.getBoundingClientRect()
+  if (!rect || !ids.length) return
+  const frames = ids
+    .map(id => nodeById.value.get(id))
+    .filter((node): node is CircuitNodeData => Boolean(node))
+    .map(node => nodeFrame(node, circuit.modules))
+  if (!frames.length) return
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const frame of frames) {
+    minX = Math.min(minX, frame.x - 6)
+    minY = Math.min(minY, frame.y - 8)
+    maxX = Math.max(maxX, frame.x + frame.w + 6)
+    maxY = Math.max(maxY, frame.y + frame.h + 8)
+  }
+  const width = Math.max(80, maxX - minX)
+  const height = Math.max(80, maxY - minY)
+  const availW = Math.max(120, rect.width - TOOLBAR_INSET - 60)
+  const availH = Math.max(120, rect.height - TOP_INSET - BOTTOM_INSET)
+  const zoom = clamp(Math.min(availW / width, availH / height, 1.35), 0.35, 1.35)
+  autoFit = false
+  circuit.view.zoom = zoom
+  circuit.view.x = TOOLBAR_INSET + (availW - width * zoom) / 2 - minX * zoom
+  circuit.view.y = TOP_INSET + (availH - height * zoom) / 2 - minY * zoom
+}
+
+/** 从检查结果跳到对应器件：必要时先切换模块作用域，再选中并居中 */
+async function revealIssue(issue: CheckIssue) {
+  const targetScope = issue.scope[0] ?? null
+  const currentScope = circuit.scopePath[0] ?? null
+  if (targetScope !== currentScope) {
+    if (targetScope) {
+      if (!enterModule(targetScope)) return
+    } else {
+      exitModule()
+    }
+  }
+  const ids = issue.nodeIds.filter(id => circuit.nodes.some(node => node.id === id))
+  if (!ids.length) return
+  circuit.selection = { nodes: [...ids], wires: [] }
+  await nextTick()
+  focusNodes(ids)
+}
+
 function addNodeAtClient(type: BasicNodeType, clientX: number, clientY: number): boolean {
   const rect = stage.value?.getBoundingClientRect()
   if (!rect) return false
@@ -2460,6 +2595,8 @@ defineExpose({
   zoomIn,
   zoomOut,
   fitView: fitToContent,
+  revealIssue,
+  previewIssue,
 })
 </script>
 
@@ -2592,6 +2729,60 @@ defineExpose({
           @edit="beginEdit"
           @menu="onNodeMenu"
         />
+        <g
+          v-if="issueMarks.rings.length || issueMarks.ports.length"
+          class="issue-layer"
+          aria-hidden="true"
+        >
+          <rect
+            v-for="ring in issueMarks.rings"
+            :key="ring.key"
+            class="issue-ring"
+            :class="ring.severity"
+            :x="ring.x"
+            :y="ring.y"
+            :width="ring.w"
+            :height="ring.h"
+            rx="12"
+            vector-effect="non-scaling-stroke"
+          />
+          <circle
+            v-for="mark in issueMarks.ports"
+            :key="mark.key"
+            class="issue-port"
+            :class="mark.severity"
+            :cx="mark.x"
+            :cy="mark.y"
+            r="5.5"
+            vector-effect="non-scaling-stroke"
+          />
+        </g>
+        <g
+          v-if="previewMarks.rings.length || previewMarks.ports.length"
+          class="issue-preview-layer"
+          aria-hidden="true"
+        >
+          <rect
+            v-for="ring in previewMarks.rings"
+            :key="ring.key"
+            class="issue-preview-ring"
+            :x="ring.x - 3"
+            :y="ring.y - 3"
+            :width="ring.w + 6"
+            :height="ring.h + 6"
+            rx="12"
+            vector-effect="non-scaling-stroke"
+          />
+          <circle
+            v-for="mark in previewMarks.ports"
+            :key="mark.key"
+            class="issue-preview-port"
+            :cx="mark.x"
+            :cy="mark.y"
+            r="7"
+            vector-effect="non-scaling-stroke"
+          />
+        </g>
         <g
           v-for="fold in foldBoxes"
           :key="`fold-${fold.id}`"
@@ -3503,9 +3694,9 @@ defineExpose({
   position: absolute;
   z-index: 7;
   top: 60px;
-  right: 16px;
-  bottom: 16px;
-  width: 260px;
+  right: var(--panel-gutter);
+  bottom: var(--panel-gutter);
+  width: var(--props-panel-width);
   transform: translateX(calc(100% + 10px));
   transition: transform 0.24s cubic-bezier(0.22, 0.7, 0.3, 1);
   pointer-events: none;
@@ -3880,6 +4071,50 @@ defineExpose({
   fill: rgba(108, 121, 220, 0.06);
   stroke: var(--accent);
   stroke-width: 1.4;
+}
+
+.issue-preview-layer {
+  pointer-events: none;
+}
+
+.issue-preview-ring {
+  fill: rgba(108, 121, 220, 0.05);
+  stroke: var(--accent);
+  stroke-width: 1.8;
+  stroke-dasharray: 4 3;
+  opacity: 0.9;
+}
+
+.issue-preview-port {
+  fill: rgba(255, 255, 255, 0.95);
+  stroke: var(--accent);
+  stroke-width: 2.2;
+}
+
+.issue-layer {
+  pointer-events: none;
+}
+
+.issue-ring {
+  fill: none;
+  stroke: #c9a15f;
+  stroke-width: 1.4;
+  stroke-dasharray: 5 4;
+  opacity: 0.85;
+}
+
+.issue-ring.error {
+  stroke: #c0756e;
+}
+
+.issue-port {
+  fill: rgba(255, 255, 255, 0.92);
+  stroke: #c9a15f;
+  stroke-width: 1.8;
+}
+
+.issue-port.error {
+  stroke: #c0756e;
 }
 
 .fold-box {

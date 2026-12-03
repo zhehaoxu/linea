@@ -50,6 +50,57 @@ const MESSAGES = {
   'topbar.export': { zh: '导出电路', en: 'Export circuit' },
   'topbar.import': { zh: '导入电路', en: 'Import circuit' },
 
+  'check.button': { zh: '检查', en: 'Check' },
+  'check.buttonClean': { zh: '电路检查：未发现问题', en: 'Circuit check: no issues found' },
+  'check.buttonIssues': {
+    zh: '电路检查：{errors} 个错误，{warnings} 个警告',
+    en: 'Circuit check: errors {errors}, warnings {warnings}',
+  },
+  'check.title': { zh: '电路检查', en: 'Circuit check' },
+  'check.summary': { zh: '错误 {errors} · 警告 {warnings}', en: 'Errors {errors} · Warnings {warnings}' },
+  'check.close': { zh: '关闭检查面板', en: 'Close check panel' },
+  'check.empty': { zh: '未发现问题', en: 'No issues found' },
+  'check.emptyNote': {
+    zh: '输入、输出、位宽与组合逻辑都已连通。',
+    en: 'Inputs, outputs, widths, and combinational logic are all connected.',
+  },
+  'check.groupErrors': { zh: '错误', en: 'Errors' },
+  'check.groupWarnings': { zh: '警告', en: 'Warnings' },
+  'check.scopeRoot': { zh: '顶层画布', en: 'Root canvas' },
+  'check.unknownModule': { zh: '模块定义缺失', en: 'Missing module definition' },
+  'check.unknownModuleDetail': {
+    zh: '实例引用的模块已被删除或无法读取',
+    en: 'The instance references a module that was deleted or cannot be read',
+  },
+  'check.undriven': { zh: '未驱动输入', en: 'Undriven input' },
+  'check.undrivenDetail': {
+    zh: '输入没有连线，仿真时按 0 处理',
+    en: 'No wire connected; simulated as 0',
+  },
+  'check.multiDriver': { zh: '多驱动', en: 'Multiple drivers' },
+  'check.multiDriverDetail': {
+    zh: '同一输入被 {count} 条连线驱动',
+    en: 'This input is driven by {count} wires',
+  },
+  'check.dangling': { zh: '悬空输出', en: 'Unused output' },
+  'check.danglingDetail': {
+    zh: '所有输出都没有接线，这个器件不会影响电路',
+    en: 'No output is wired, so this component does not affect the circuit',
+  },
+  'check.width': { zh: '位宽错误', en: 'Width mismatch' },
+  'check.widthDetail': {
+    zh: '{from} 位输出接到 {to} 位输入',
+    en: '{from}-bit output connected to a {to}-bit input',
+  },
+  'check.loop': { zh: '组合环路', en: 'Combinational loop' },
+  'check.loopDetail': {
+    zh: '{count} 个器件首尾相连，输出没有稳定电平',
+    en: '{count} components feed back into each other and never settle',
+  },
+  'check.moduleScope': { zh: '模块 {name}', en: 'Module {name}' },
+  'check.unknown': { zh: '未知器件', en: 'Unknown component' },
+  'check.locate': { zh: '定位到 {name}', en: 'Locate {name}' },
+
   'tool.select': { zh: '选择 (V)', en: 'Select (V)' },
   'tool.pan': { zh: '抓手 (H)', en: 'Hand (H)' },
 

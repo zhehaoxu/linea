@@ -1,16 +1,37 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import TopBar from './components/TopBar.vue'
 import LeftToolbar from './components/LeftToolbar.vue'
 import CircuitCanvas from './components/CircuitCanvas.vue'
 import LanguageSwitch from './components/LanguageSwitch.vue'
-import { clearCircuit, copySelection, cutSelection, duplicateSelection, exportCircuitData, flushPersist, importCircuit, pasteClipboard, redo, toggleRunning, undo } from './circuit/store'
+import CheckPanel from './components/CheckPanel.vue'
+import { clearCircuit, copySelection, cutSelection, duplicateSelection, exportCircuitData, flushPersist, importCircuit, panelState, pasteClipboard, redo, toggleRunning, undo } from './circuit/store'
 import { parseCircuit, serializeCircuit } from './circuit/persist'
+import type { CheckIssue } from './circuit/checks'
 import type { LoadedCircuitTemplate } from './circuit/templates'
 import type { BasicNodeType, Vec } from './types'
 
 const canvas = ref<InstanceType<typeof CircuitCanvas> | null>(null)
 const importInput = ref<HTMLInputElement | null>(null)
+// 面板开关状态放在 store，画布据此决定是否标注问题
+const checkOpen = computed({
+  get: () => panelState.check,
+  set: value => {
+    panelState.check = value
+  },
+})
+
+function toggleCheck() {
+  panelState.check = !panelState.check
+}
+
+function focusIssue(issue: CheckIssue) {
+  canvas.value?.revealIssue(issue)
+}
+
+function previewIssue(issue: CheckIssue | null) {
+  canvas.value?.previewIssue(issue)
+}
 
 function handleDrop(type: BasicNodeType, point: Vec | null) {
   if (point) canvas.value?.addNodeAtClient(type, point.x, point.y)
@@ -106,6 +127,11 @@ function onShortcut(ev: KeyboardEvent) {
     return
   }
   const key = ev.key.toLowerCase()
+  if (key === 'k' && ev.shiftKey) {
+    ev.preventDefault()
+    toggleCheck()
+    return
+  }
   if (key === 'z') {
     ev.preventDefault()
     if (ev.shiftKey) redo()
@@ -132,14 +158,26 @@ function onShortcut(ev: KeyboardEvent) {
   }
 }
 
+function onEscape(ev: KeyboardEvent) {
+  if (ev.key !== 'Escape' || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return
+  if (document.querySelector('[role="dialog"][aria-modal="true"]')) return
+  const target = ev.target as HTMLElement | null
+  if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return
+  if (!panelState.check) return
+  ev.preventDefault()
+  panelState.check = false
+}
+
 onMounted(() => {
   window.addEventListener('keydown', onShortcut)
+  window.addEventListener('keydown', onEscape)
   window.addEventListener('pagehide', flushPersist)
   window.addEventListener('beforeunload', flushPersist)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onShortcut)
+  window.removeEventListener('keydown', onEscape)
   window.removeEventListener('pagehide', flushPersist)
   window.removeEventListener('beforeunload', flushPersist)
   flushPersist()
@@ -151,15 +189,23 @@ onBeforeUnmount(() => {
     <div class="workspace">
       <CircuitCanvas ref="canvas" />
       <TopBar
+        :check-open="checkOpen"
         @run="handleRun"
         @clear="handleClear"
         @undo="undo"
         @redo="redo"
+        @check="toggleCheck"
         @zoom-in="canvas?.zoomIn()"
         @zoom-out="canvas?.zoomOut()"
         @fit="canvas?.fitView()"
         @export="handleExport"
         @import="requestImport"
+      />
+      <CheckPanel
+        :open="checkOpen"
+        @close="checkOpen = false"
+        @focus="focusIssue"
+        @hover="previewIssue"
       />
       <input
         ref="importInput"

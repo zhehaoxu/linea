@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { circuit, historyState } from '../circuit/store'
+import { checks, circuit, historyState } from '../circuit/store'
+import { countIssues } from '../circuit/checks'
 import { t, modLabel, shiftModLabel } from '../i18n'
+
+const props = defineProps<{ checkOpen?: boolean }>()
 
 const emit = defineEmits<{
   (e: 'run'): void
@@ -13,11 +16,24 @@ const emit = defineEmits<{
   (e: 'fit'): void
   (e: 'export'): void
   (e: 'import'): void
+  (e: 'check'): void
 }>()
 
 const zoomLabel = computed(() => `${Math.round(circuit.view.zoom * 100)}%`)
 const undoTip = computed(() => t('topbar.undo', { mod: modLabel }))
 const redoTip = computed(() => t('topbar.redo', { shiftMod: shiftModLabel }))
+
+const counts = computed(() => countIssues(checks.value))
+const totalIssues = computed(() => counts.value.errors + counts.value.warnings)
+const checkTip = computed(() =>
+  totalIssues.value
+    ? t('check.buttonIssues', { errors: counts.value.errors, warnings: counts.value.warnings })
+    : t('check.buttonClean'),
+)
+const checkTone = computed(() => {
+  if (counts.value.errors) return 'error'
+  return counts.value.warnings ? 'warning' : 'clean'
+})
 </script>
 
 <template>
@@ -70,6 +86,25 @@ const redoTip = computed(() => t('topbar.redo', { shiftMod: shiftModLabel }))
         <path d="M4.5 7h15M9.5 7V4.8h5V7M7 7l.8 12h8.4L17 7M10.5 10.5V16M13.5 10.5V16" />
       </svg>
       {{ t('topbar.clear') }}
+    </button>
+
+    <div class="sep" />
+
+    <button
+      type="button"
+      class="btn check"
+      :class="[checkTone, { active: props.checkOpen }]"
+      :aria-label="checkTip"
+      aria-keyshortcuts="Control+Shift+K Meta+Shift+K"
+      :aria-expanded="props.checkOpen ? 'true' : 'false'"
+      @click="emit('check')"
+    >
+      <svg viewBox="0 0 24 24" class="btn-icon" aria-hidden="true">
+        <path d="M12 3.6 19.4 7v5.1c0 4.2-3 7.1-7.4 8.3-4.4-1.2-7.4-4.1-7.4-8.3V7L12 3.6Z" />
+        <path d="m8.8 12 2.2 2.2 4.2-4.4" />
+      </svg>
+      {{ t('check.button') }}
+      <span v-if="totalIssues" class="check-badge">{{ totalIssues }}</span>
     </button>
 
     <div class="sep" />
@@ -280,6 +315,68 @@ const redoTip = computed(() => t('topbar.redo', { shiftMod: shiftModLabel }))
   height: 20px;
   background: var(--line);
   margin: 0 5px;
+}
+
+.btn.check {
+  position: relative;
+}
+
+.btn.check.clean .btn-icon {
+  stroke: #7ca46a;
+}
+
+.btn.check.active {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.check-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  margin-left: 2px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f8f0e2;
+  color: #97733c;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.btn.check.error .check-badge {
+  background: #f6e8e7;
+  color: #a46460;
+}
+
+.btn[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  z-index: 2;
+  transform: translateX(-50%) scale(0.96);
+  padding: 6px 10px;
+  color: var(--ink-soft);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow-soft);
+  backdrop-filter: blur(14px);
+  font-size: 11.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.12s,
+    transform 0.12s;
+}
+
+.btn[data-tip]:hover::after,
+.btn[data-tip]:focus-visible::after {
+  opacity: 1;
+  transform: translateX(-50%) scale(1);
 }
 
 .zoom {

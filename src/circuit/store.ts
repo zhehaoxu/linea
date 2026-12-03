@@ -1,4 +1,4 @@
-import { reactive } from 'vue'
+import { computed, reactive } from 'vue'
 import type {
   BasicNodeType,
   CircuitFold,
@@ -38,6 +38,7 @@ import {
 } from './specs'
 import { MAX_PORTS, defaultSlices, findSliceError, nextPortId, normalizeSliceText } from './slices'
 import { hasWidthCycle, sliceLimit, syncWidths } from './widths'
+import { checkCircuit } from './checks'
 
 let nodeSeq = 0
 let wireSeq = 0
@@ -379,6 +380,33 @@ export const circuit = reactive({
 })
 
 export const CLOCK_RATES = [0.5, 1, 2, 4]
+
+/**
+ * 浮动面板的开关状态，供跨组件同步：属性面板用于让出画布右侧空间，
+ * 检查面板用于决定画布是否标注问题（关闭时不打扰正在搭电路的画布）。
+ */
+export const panelState = reactive({ props: false, check: false })
+
+/**
+ * 电路检查结果。直接读取当前作用域的响应式数组，避免在模块内编辑时读到
+ * 尚未同步回模块定义的旧副本。
+ */
+export const checks = computed(() => {
+  const scopeId = circuit.scopePath[0]
+  const inModule = Boolean(scopeId)
+  const modules = inModule
+    ? circuit.modules.map(module =>
+        module.id === scopeId
+          ? { ...module, body: { ...module.body, nodes: circuit.nodes, wires: circuit.wires } }
+          : module,
+      )
+    : circuit.modules
+  return checkCircuit({
+    nodes: inModule ? circuit.root.nodes : circuit.nodes,
+    wires: inModule ? circuit.root.wires : circuit.wires,
+    modules,
+  })
+})
 
 export function isModuleScope(): boolean {
   return circuit.scopePath.length > 0

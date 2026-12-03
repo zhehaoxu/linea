@@ -6,7 +6,6 @@
     { "id": "b", "type": "switch", "x": 40, "y": 300, "value": 0 },
     { "id": "c", "type": "switch", "x": 40, "y": 200, "value": 0 },
     { "id": "d", "type": "switch", "x": 40, "y": 100, "value": 0 },
-    { "id": "not-a", "type": "not", "x": 220, "y": 400, "value": 0 },
     { "id": "not-b", "type": "not", "x": 220, "y": 300, "value": 0 },
     { "id": "not-c", "type": "not", "x": 220, "y": 200, "value": 0 },
     { "id": "not-d", "type": "not", "x": 220, "y": 100, "value": 0 },
@@ -64,7 +63,6 @@
     { "id": "label-seg-g", "type": "text", "x": 1540, "y": 896, "value": 0, "text": "g" }
   ],
   "wires": [
-    { "id": "w1", "from": { "nodeId": "a", "port": "out" }, "to": { "nodeId": "not-a", "port": "a" } },
     { "id": "w2", "from": { "nodeId": "b", "port": "out" }, "to": { "nodeId": "not-b", "port": "a" } },
     { "id": "w3", "from": { "nodeId": "c", "port": "out" }, "to": { "nodeId": "not-c", "port": "a" } },
     { "id": "w4", "from": { "nodeId": "d", "port": "out" }, "to": { "nodeId": "not-d", "port": "a" } },

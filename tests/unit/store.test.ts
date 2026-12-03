@@ -1280,3 +1280,57 @@ describe('device settings', () => {
     expect(restored?.freq).toBe(1)
   })
 })
+
+describe('circuit checks', () => {
+  it('keeps check results in step with canvas edits', async () => {
+    const store = await loadStore()
+    const source = store.addNode('switch', 0, 0)
+    const gate = store.addNode('and', 200, 0)
+    const lamp = store.addNode('lamp', 400, 0)
+
+    expect(store.checks.value.filter(issue => issue.code === 'undriven-input')).toHaveLength(3)
+
+    store.connect({ nodeId: source.id, port: 'out' }, { nodeId: gate.id, port: 'a' })
+    expect(store.checks.value.map(issue => issue.code).sort()).toEqual([
+      'dangling-output',
+      'undriven-input',
+      'undriven-input',
+    ])
+
+    store.connect({ nodeId: gate.id, port: 'out' }, { nodeId: lamp.id, port: 'a' })
+    const remaining = store.checks.value
+    expect(remaining).toHaveLength(1)
+    expect(remaining[0]).toMatchObject({
+      code: 'undriven-input',
+      nodeIds: [gate.id],
+      port: 'b',
+    })
+
+    store.undo()
+    expect(store.checks.value).toHaveLength(3)
+  })
+
+  it('reports issues inside a module scope after encapsulation', async () => {
+    const store = await loadStore()
+    const source = store.addNode('switch', 0, 0)
+    const gate = store.addNode('and', 200, 0)
+    const lamp = store.addNode('lamp', 400, 0)
+    store.connect({ nodeId: source.id, port: 'out' }, { nodeId: gate.id, port: 'a' })
+    store.connect({ nodeId: gate.id, port: 'out' }, { nodeId: lamp.id, port: 'a' })
+
+    store.circuit.selection = { nodes: [gate.id], wires: [] }
+    const module = store.encapsulateSelection('HalfGate')
+
+    expect(module).not.toBeNull()
+    const scoped = store.checks.value.filter(issue => issue.scope[0] === module!.id)
+    expect(scoped).toHaveLength(1)
+    expect(scoped[0]).toMatchObject({
+      code: 'undriven-input',
+      port: 'b',
+      scopeName: 'HalfGate',
+    })
+
+    store.enterModule(module!.id)
+    expect(store.checks.value.filter(issue => issue.scope.length === 0)).toHaveLength(0)
+  })
+})
